@@ -104,9 +104,22 @@ public class DataInitializer implements CommandLineRunner {
             jobAnalysisRepository.save(safeScan);
         }
 
-        // Index historical job analyses into Spring AI VectorStore for Semantic RAG
-        for (JobAnalysis existing : jobAnalysisRepository.findAll()) {
-            similarityEngine.indexJobAnalysis(existing);
+        // Snapshot lazy relationships inside transaction, then index VectorStore asynchronously
+        java.util.List<JobAnalysis> allAnalyses = jobAnalysisRepository.findAll();
+        for (JobAnalysis existing : allAnalyses) {
+            if (existing.getCampaign() != null) {
+                existing.getCampaign().getCampaignCode();
+            }
         }
+        Thread indexer = new Thread(() -> {
+            for (JobAnalysis existing : allAnalyses) {
+                try {
+                    similarityEngine.indexJobAnalysis(existing);
+                } catch (Exception ignored) {
+                }
+            }
+        }, "vector-store-indexer");
+        indexer.setDaemon(true);
+        indexer.start();
     }
 }
