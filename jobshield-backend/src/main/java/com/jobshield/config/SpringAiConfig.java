@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.jobshield.ai.JobScamTools;
 import com.jobshield.ai.JobShieldMcpTools;
@@ -32,8 +33,32 @@ public class SpringAiConfig {
 
     @Bean
     @ConditionalOnMissingBean(ChatMemory.class)
-    public ChatMemory chatMemory(ObjectProvider<ChatMemoryRepository> repositoryProvider) {
-        ChatMemoryRepository repository = repositoryProvider.getIfAvailable(InMemoryChatMemoryRepository::new);
+    public ChatMemory chatMemory(ObjectProvider<ChatMemoryRepository> repositoryProvider,
+                                 ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
+        ChatMemoryRepository repository = repositoryProvider.getIfAvailable();
+        JdbcTemplate jdbcTemplate = jdbcTemplateProvider.getIfAvailable();
+
+        if (repository != null && jdbcTemplate != null) {
+            try {
+                // Include PRIMARY KEY (conversation_id, sequence_id) for Aiven MySQL (sql_require_primary_key=ON)
+                jdbcTemplate.execute("""
+                        CREATE TABLE IF NOT EXISTS SPRING_AI_CHAT_MEMORY (
+                            conversation_id VARCHAR(36) NOT NULL,
+                            content TEXT NOT NULL,
+                            type VARCHAR(10) NOT NULL,
+                            timestamp TIMESTAMP NOT NULL,
+                            sequence_id BIGINT NOT NULL,
+                            PRIMARY KEY (conversation_id, sequence_id)
+                        )
+                        """);
+            } catch (Exception ex) {
+                System.err.println("JDBC ChatMemory table init failed, falling back to InMemoryChatMemoryRepository: " + ex.getMessage());
+                repository = new InMemoryChatMemoryRepository();
+            }
+        } else if (repository == null) {
+            repository = new InMemoryChatMemoryRepository();
+        }
+
         return MessageWindowChatMemory.builder()
                 .chatMemoryRepository(repository)
                 .maxMessages(20)
