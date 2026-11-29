@@ -1,7 +1,17 @@
 package com.jobshield.config;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
@@ -16,19 +26,24 @@ import com.jobshield.jobs.repository.JobAnalysisRepository;
 @Component
 public class DataInitializer implements CommandLineRunner {
 
+    private static final Logger log = LoggerFactory.getLogger(DataInitializer.class);
+
     private final UserRepository userRepository;
     private final JobAnalysisRepository jobAnalysisRepository;
     private final ScamCampaignRepository scamCampaignRepository;
     private final PasswordEncoder passwordEncoder;
+    private final VectorStore vectorStore;
 
     public DataInitializer(UserRepository userRepository,
                            JobAnalysisRepository jobAnalysisRepository,
                            ScamCampaignRepository scamCampaignRepository,
-                           PasswordEncoder passwordEncoder) {
+                           PasswordEncoder passwordEncoder,
+                           ObjectProvider<VectorStore> vectorStoreProvider) {
         this.userRepository = userRepository;
         this.jobAnalysisRepository = jobAnalysisRepository;
         this.scamCampaignRepository = scamCampaignRepository;
         this.passwordEncoder = passwordEncoder;
+        this.vectorStore = vectorStoreProvider.getIfAvailable();
     }
 
     @Override
@@ -96,6 +111,42 @@ public class DataInitializer implements CommandLineRunner {
             safeScan.setJobDescription("Google Cloud is hiring a Senior Java Engineer to build distributed microservices in Java 17 and Kubernetes. Comprehensive 401(k), equity, and health benefits included.");
             safeScan.setCreatedAt(LocalDateTime.now().minusDays(3));
             jobAnalysisRepository.save(safeScan);
+        }
+
+        // Index all existing job analyses into VectorStore for Semantic RAG
+        indexAllAnalysesIntoVectorStore();
+    }
+
+    private void indexAllAnalysesIntoVectorStore() {
+        if (vectorStore == null) {
+            log.info("VectorStore bean not available, skipping RAG indexing.");
+            return;
+        }
+
+        try {
+            List<JobAnalysis> all = jobAnalysisRepository.findAll();
+            List<Document> documents = new ArrayList<>();
+
+            for (JobAnalysis ja : all) {
+                if (ja.getJobDescription() != null && !ja.getJobDescription().isBlank()) {
+                    Map<String, Object> metadata = new HashMap<>();
+                    metadata.put("analysisId", ja.getAnalysisId() != null ? ja.getAnalysisId() : 0L);
+                    metadata.put("companyName", ja.getCompanyName() != null ? ja.getCompanyName() : "Unknown");
+                    metadata.put("jobTitle", ja.getJobTitle() != null ? ja.getJobTitle() : "Position");
+                    metadata.put("riskScore", ja.getRiskScore() != null ? ja.getRiskScore() : 0);
+                    metadata.put("riskLevel", ja.getRiskLevel() != null ? ja.getRiskLevel() : "LOW");
+                    metadata.put("campaignCode", ja.getCampaign() != null ? ja.getCampaign().getCampaignCode() : "NONE");
+
+                    documents.add(new Document(ja.getJobDescription(), metadata));
+                }
+            }
+
+            if (!documents.isEmpty()) {
+                vectorStore.add(documents);
+                log.info("Successfully indexed {} job analyses into VectorStore for semantic vector search & RAG.", documents.size());
+            }
+        } catch (Exception e) {
+            log.warn("Failed indexing records into VectorStore: {}", e.getMessage());
         }
     }
 }

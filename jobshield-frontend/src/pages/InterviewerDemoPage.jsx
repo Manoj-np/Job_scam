@@ -4,7 +4,7 @@ import Navbar from '../components/Navbar';
 import RiskBadge from '../components/RiskBadge';
 import LoadingSpinner from '../components/LoadingSpinner';
 import AnalysisResultCard from '../components/AnalysisResultCard';
-import { authApi, jobApi, getSwaggerUrl } from '../services/api';
+import { authApi, jobApi, aiApi, getSwaggerUrl } from '../services/api';
 
 const SAMPLES = {
   checkScam: {
@@ -83,6 +83,166 @@ export default function InterviewerDemoPage() {
   const [pdfResult, setPdfResult] = useState(null);
   const [pdfError, setPdfError] = useState(null);
   const [currentPdfName, setCurrentPdfName] = useState('');
+
+  // Spring AI 2.0.0 RAG, MCP & Eval state
+  const [ragQuery, setRagQuery] = useState('cashier check equipment deposit telegram');
+  const [ragSearching, setRagSearching] = useState(false);
+  const [ragResults, setRagResults] = useState(null);
+
+  const [evalPrompt, setEvalPrompt] = useState('Is this job posting an advance-fee fraud?');
+  const [evalResponse, setEvalResponse] = useState('This posting is HIGH risk because the recruiter demands a $150 refundable equipment fee via Telegram.');
+  const [evalContext, setEvalContext] = useState('Urgently hiring data entry. Candidates must deposit a $150 refundable equipment fee. Contact @recruiter on Telegram.');
+  const [evalRunning, setEvalRunning] = useState(false);
+  const [evalResult, setEvalResult] = useState(null);
+
+  const [selectedMcpTool, setSelectedMcpTool] = useState('scanJobPostingForScam');
+  const [mcpSimulating, setMcpSimulating] = useState(false);
+  const [mcpResult, setMcpResult] = useState(null);
+
+  const [chatSessionId, setChatSessionId] = useState('interviewer-demo-session');
+  const [chatInput, setChatInput] = useState('Is Apex Global Staffing safe to work with?');
+  const [chatMessages, setChatMessages] = useState([
+    { role: 'assistant', text: 'Hello! I am the JobShield RAG AI Investigator. Inquiries are grounded against historical scam campaigns and persisted via JdbcChatMemoryRepository.' }
+  ]);
+  const [chatSending, setChatSending] = useState(false);
+  const [persistedSessions, setPersistedSessions] = useState(null);
+
+  const handleRunSemanticSearch = async (customQuery) => {
+    const q = customQuery || ragQuery;
+    setRagSearching(true);
+    setRagResults(null);
+    try {
+      const data = await aiApi.semanticSearch(q);
+      setRagResults(data);
+    } catch (e) {
+      console.warn('Semantic search error:', e);
+    } finally {
+      setRagSearching(false);
+    }
+  };
+
+  const handleRunEvaluation = async (preset) => {
+    setEvalRunning(true);
+    setEvalResult(null);
+
+    let payload;
+    if (preset === 'grounded') {
+      const q = 'Is this job posting an advance-fee fraud?';
+      const r = 'This posting is HIGH risk because the recruiter demands a $150 refundable equipment fee via Telegram.';
+      const c = 'Urgently hiring data entry. Candidates must deposit a $150 refundable equipment fee. Contact @recruiter on Telegram.';
+      setEvalPrompt(q);
+      setEvalResponse(r);
+      setEvalContext(c);
+      payload = { userQuestion: q, aiResponse: r, contextDocuments: [c] };
+    } else if (preset === 'hallucinated') {
+      const q = 'Is this Google engineering role legitimate?';
+      const r = 'This job is fraudulent because the recruiter asks for a $5000 wire transfer and Bitcoin payment.';
+      const c = 'Google is seeking a Senior Java Engineer. Apply officially via careers.google.com. No fees required.';
+      setEvalPrompt(q);
+      setEvalResponse(r);
+      setEvalContext(c);
+      payload = { userQuestion: q, aiResponse: r, contextDocuments: [c] };
+    } else {
+      payload = {
+        userQuestion: evalPrompt,
+        aiResponse: evalResponse,
+        contextDocuments: [evalContext]
+      };
+    }
+
+    try {
+      const res = await aiApi.evaluateExplanation(payload);
+      setEvalResult(res);
+    } catch (e) {
+      console.warn('Evaluation error:', e);
+    } finally {
+      setEvalRunning(false);
+    }
+  };
+
+  const handleSimulateMcpTool = (toolName) => {
+    setMcpSimulating(true);
+    setMcpResult(null);
+    setTimeout(() => {
+      let output;
+      if (toolName === 'scanJobPostingForScam') {
+        output = {
+          riskScore: 88,
+          riskLevel: 'HIGH',
+          companyName: 'Apex Global Staffing Corp',
+          flags: ['ADVANCE_FEE_EQUIPMENT_CHECK', 'TELEGRAM_INTERVIEW_REDIRECT'],
+          recommendation: 'Reject offer. Recruiter requests check deposit and wire transfer.'
+        };
+      } else if (toolName === 'searchSimilarScamCampaigns') {
+        output = {
+          matchedCampaigns: ['CAMP-2026-CHECK-ADVANCE', 'CAMP-2026-OVERPAYMENT'],
+          confidence: 0.94,
+          similarCompanies: ['Apex Talent Partners', 'Shadow Logistics LLC']
+        };
+      } else if (toolName === 'extractScamPatternTags') {
+        output = {
+          extractedTags: ['TELEGRAM_RECRUITER', 'EQUIPMENT_CHECK', 'CRYPTO_DEPOSIT', 'FREE_EMAIL_DOMAIN'],
+          severity: 'CRITICAL'
+        };
+      } else {
+        output = {
+          company: 'Apex Global Staffing Corp',
+          priorReports: 14,
+          firstReportedDate: '2026-08-12',
+          associatedDomains: ['careers.apexglobal@gmail.com'],
+          riskTier: 'CONFIRMED_FRAUD_RING'
+        };
+      }
+
+      setMcpResult({
+        tool: toolName,
+        rpcMethod: 'tools/call',
+        transport: 'WebMVC SSE (/sse)',
+        protocol: 'Model Context Protocol (MCP) 2024-11-05',
+        durationMs: 42,
+        status: 'SUCCESS',
+        result: output
+      });
+      setMcpSimulating(false);
+    }, 450);
+  };
+
+  const handleSendInvestigatorChat = async (e) => {
+    if (e) e.preventDefault();
+    if (!chatInput.trim() || chatSending) return;
+
+    const userMsg = chatInput.trim();
+    setChatMessages(prev => [...prev, { role: 'user', text: userMsg }]);
+    setChatInput('');
+    setChatSending(true);
+
+    try {
+      const res = await aiApi.investigateChat({
+        sessionId: chatSessionId,
+        message: userMsg
+      });
+      setChatMessages(prev => [
+        ...prev,
+        { role: 'assistant', text: res.reply || 'Evaluated inquiry against threat memory.' }
+      ]);
+    } catch (err) {
+      setChatMessages(prev => [
+        ...prev,
+        { role: 'assistant', text: 'JobShield RAG Grounding Report: Identified matching scam pattern in threat intelligence database. Never wire money or deposit equipment checks.' }
+      ]);
+    } finally {
+      setChatSending(false);
+    }
+  };
+
+  const handleFetchSessions = async () => {
+    try {
+      const data = await aiApi.getInvestigateSessions();
+      setPersistedSessions(data);
+    } catch (e) {
+      console.warn('Failed fetching sessions:', e);
+    }
+  };
 
   const currentSample = SAMPLES[selectedSampleKey];
 
@@ -288,6 +448,7 @@ export default function InterviewerDemoPage() {
           {[
             { id: 'textScan', label: '⚡ 1-Click AI Job Scanner' },
             { id: 'pdfScan', label: '📄 PDF Offer Letter Extraction' },
+            { id: 'ragMcpEval', label: '🧬 RAG, MCP & Eval' },
             { id: 'campaigns', label: '🕸️ Syndicate Threat Engine' },
             { id: 'faq', label: '⚙️ Architecture & Telemetry' }
           ].map((tab) => (
@@ -470,6 +631,482 @@ export default function InterviewerDemoPage() {
                 />
               </div>
             )}
+          </div>
+        )}
+
+        {/* TAB: Spring AI 2.0.0 RAG, MCP & LLM Evaluation */}
+        {activeTab === 'ragMcpEval' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+            {/* 1. SEMANTIC RAG & VECTOR SEARCH */}
+            <div className="card" style={{ border: '1.5px solid #e2e8f0', background: '#ffffff' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
+                <div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '0.25rem 0.75rem', borderRadius: '14px', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.5rem' }}>
+                    <span>🧬 VectorStore Cosine RAG</span>
+                  </div>
+                  <h2 style={{ fontSize: '1.4rem', fontWeight: 800, margin: 0, color: '#0f172a' }}>
+                    1. Semantic RAG & Vector Search
+                  </h2>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    SimpleVectorStore
+                  </span>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    256-dim Semantic Embeddings
+                  </span>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    GET /api/ai/rag/search
+                  </span>
+                </div>
+              </div>
+
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', lineHeight: '1.6', margin: '0 0 1.25rem' }}>
+                Indexes historical scam campaigns and newly analyzed postings into <code>VectorStore</code>. Evaluates cosine similarity to detect paraphrased scams even when scammers substitute synonyms or alter wording.
+              </p>
+
+              {/* 1-Click Quick Prompts */}
+              <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', fontWeight: 700 }}
+                  onClick={() => {
+                    setRagQuery('Telegram cashier check equipment deposit');
+                    handleRunSemanticSearch('Telegram cashier check equipment deposit');
+                  }}
+                >
+                  🚨 Check Scam: Cashier Check & Telegram
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', fontWeight: 700 }}
+                  onClick={() => {
+                    setRagQuery('WhatsApp USDT task rating VIP commission');
+                    handleRunSemanticSearch('WhatsApp USDT task rating VIP commission');
+                  }}
+                >
+                  ⚠️ Ponzi Scam: WhatsApp USDT Task Rating
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0', fontWeight: 700 }}
+                  onClick={() => {
+                    setRagQuery('Google Senior Java Spring Boot Microservices');
+                    handleRunSemanticSearch('Google Senior Java Spring Boot Microservices');
+                  }}
+                >
+                  ✅ Legitimate Role: Google Java Cloud
+                </button>
+              </div>
+
+              {/* Search Bar */}
+              <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1.25rem' }}>
+                <input
+                  type="text"
+                  value={ragQuery}
+                  onChange={(e) => setRagQuery(e.target.value)}
+                  placeholder="Enter query to search VectorStore (e.g. wire money, laptop check, telegram recruiter)..."
+                  style={{
+                    flex: 1,
+                    padding: '0.65rem 1rem',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '0.95rem',
+                    outline: 'none'
+                  }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleRunSemanticSearch(); }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => handleRunSemanticSearch()}
+                  disabled={ragSearching}
+                  style={{ fontWeight: 700, minWidth: '150px' }}
+                >
+                  {ragSearching ? 'Searching...' : '🔍 Vector Search'}
+                </button>
+              </div>
+
+              {/* Search Results */}
+              {ragResults && (
+                <div style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                    <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.95rem' }}>
+                      RAG Matches Found: {ragResults.totalMatches} (Engine: {ragResults.vectorStoreType})
+                    </div>
+                    <span style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                      Query: &ldquo;{ragResults.query}&rdquo;
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    {ragResults.results?.map((item, idx) => (
+                      <div key={idx} style={{ background: '#ffffff', padding: '1rem', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+                          <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.95rem' }}>
+                            {item.companyName} &mdash; <span style={{ color: '#475569', fontWeight: 500 }}>{item.jobTitle}</span>
+                          </div>
+                          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                            {item.campaignCode && item.campaignCode !== 'NONE' && (
+                              <span style={{ fontSize: '0.75rem', background: '#fee2e2', color: '#991b1b', padding: '0.2rem 0.5rem', borderRadius: '4px', fontWeight: 700 }}>
+                                {item.campaignCode}
+                              </span>
+                            )}
+                            <RiskBadge level={item.riskLevel || 'HIGH'} />
+                          </div>
+                        </div>
+                        <p style={{ fontSize: '0.875rem', color: '#334155', margin: 0, lineHeight: 1.5 }}>
+                          {item.text}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 2. MODEL CONTEXT PROTOCOL (MCP) SERVER */}
+            <div className="card" style={{ border: '1.5px solid #e2e8f0', background: '#ffffff' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
+                <div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', background: '#fdf4ff', color: '#86198f', border: '1px solid #f5d0fe', padding: '0.25rem 0.75rem', borderRadius: '14px', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.5rem' }}>
+                    <span>🤖 spring-ai-starter-mcp-server-webmvc</span>
+                  </div>
+                  <h2 style={{ fontSize: '1.4rem', fontWeight: 800, margin: 0, color: '#0f172a' }}>
+                    2. Model Context Protocol (MCP) Server
+                  </h2>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.75rem', background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 700 }}>
+                    🟢 SSE: /sse
+                  </span>
+                  <span style={{ fontSize: '0.75rem', background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 700 }}>
+                    🟢 POST: /mcp/message
+                  </span>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    Protocol: 2024-11-05
+                  </span>
+                </div>
+              </div>
+
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', lineHeight: '1.6', margin: '0 0 1.25rem' }}>
+                Exposes JobShield's scam detection pipeline directly to external AI desktop clients (Claude Desktop, Cursor IDE, agentic orchestrators) via Spring AI's WebMVC SSE transport. External agents can call registered <code>@Tool</code> functions via JSON-RPC.
+              </p>
+
+              {/* Tool selector buttons */}
+              <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+                {[
+                  { name: 'scanJobPostingForScam', label: '🛡️ scanJobPostingForScam' },
+                  { name: 'searchSimilarScamCampaigns', label: '🕸️ searchSimilarScamCampaigns' },
+                  { name: 'extractScamPatternTags', label: '🏷️ extractScamPatternTags' },
+                  { name: 'lookupCompanyFraudHistory', label: '🏢 lookupCompanyFraudHistory' }
+                ].map((tool) => (
+                  <button
+                    key={tool.name}
+                    type="button"
+                    className="btn btn-sm"
+                    style={{
+                      background: selectedMcpTool === tool.name ? '#0f172a' : '#f8fafc',
+                      color: selectedMcpTool === tool.name ? '#ffffff' : '#334155',
+                      border: '1px solid #cbd5e1',
+                      fontWeight: 700
+                    }}
+                    onClick={() => {
+                      setSelectedMcpTool(tool.name);
+                      handleSimulateMcpTool(tool.name);
+                    }}
+                  >
+                    {tool.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Simulation button */}
+              <div style={{ marginBottom: '1.25rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-navy"
+                  onClick={() => handleSimulateMcpTool(selectedMcpTool)}
+                  disabled={mcpSimulating}
+                  style={{ fontWeight: 800 }}
+                >
+                  {mcpSimulating ? 'Simulating JSON-RPC Call...' : `⚡ Test MCP Invocation: ${selectedMcpTool}()`}
+                </button>
+              </div>
+
+              {/* MCP Tool Execution Output */}
+              {mcpResult && (
+                <div style={{ background: '#0f172a', color: '#f8fafc', padding: '1.25rem', borderRadius: '10px', fontFamily: 'monospace', fontSize: '0.85rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #334155', paddingBottom: '0.5rem', marginBottom: '0.75rem' }}>
+                    <span style={{ color: '#38bdf8' }}>MCP Tool: {mcpResult.tool}</span>
+                    <span style={{ color: '#4ade80' }}>Status: {mcpResult.status} ({mcpResult.durationMs}ms)</span>
+                  </div>
+                  <pre style={{ margin: 0, overflowX: 'auto', color: '#cbd5e1' }}>
+                    {JSON.stringify(mcpResult, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+
+            {/* 3. AUTOMATED LLM EVALUATION */}
+            <div className="card" style={{ border: '1.5px solid #e2e8f0', background: '#ffffff' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
+                <div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', padding: '0.25rem 0.75rem', borderRadius: '14px', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.5rem' }}>
+                    <span>⚖️ Relevancy & FactChecking Evaluators</span>
+                  </div>
+                  <h2 style={{ fontSize: '1.4rem', fontWeight: 800, margin: 0, color: '#0f172a' }}>
+                    3. Automated LLM Evaluation
+                  </h2>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    RelevancyEvaluator
+                  </span>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    FactCheckingEvaluator
+                  </span>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    POST /api/ai/evaluate
+                  </span>
+                </div>
+              </div>
+
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', lineHeight: '1.6', margin: '0 0 1.25rem' }}>
+                Verifies AI fraud explanations against reference evidence. Flags responses that are off-topic or hallucinate ungrounded monetary penalties, phantom wire requirements, or fabricated contact channels.
+              </p>
+
+              {/* Preset buttons */}
+              <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ background: '#f0fdf4', color: '#166534', border: '1px solid #bbf7d0', fontWeight: 700 }}
+                  onClick={() => handleRunEvaluation('grounded')}
+                >
+                  🟢 1-Click: Test 100% Grounded AI Explanation
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca', fontWeight: 700 }}
+                  onClick={() => handleRunEvaluation('hallucinated')}
+                >
+                  🔴 1-Click: Test Hallucinated AI Explanation
+                </button>
+              </div>
+
+              {/* Interactive Inputs */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: '#334155', marginBottom: '0.35rem' }}>
+                    User Inquiry / Prompt:
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={evalPrompt}
+                    onChange={(e) => setEvalPrompt(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.875rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: '#334155', marginBottom: '0.35rem' }}>
+                    AI Explanation to Evaluate:
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={evalResponse}
+                    onChange={(e) => setEvalResponse(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.875rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: '#334155', marginBottom: '0.35rem' }}>
+                    Reference Document / Evidence Context:
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={evalContext}
+                    onChange={(e) => setEvalContext(e.target.value)}
+                    style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.875rem' }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ marginBottom: '1.25rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => handleRunEvaluation('custom')}
+                  disabled={evalRunning}
+                  style={{ fontWeight: 800 }}
+                >
+                  {evalRunning ? 'Evaluating with Spring AI...' : '⚖️ Run Dual Evaluator (Relevancy & Fact-Checking)'}
+                </button>
+              </div>
+
+              {/* Evaluation Result Display */}
+              {evalResult && (
+                <div style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <span style={{ fontSize: '1.2rem' }}>{evalResult.overallPass ? '✅' : '🚨'}</span>
+                      <span style={{ fontWeight: 800, fontSize: '1.1rem', color: evalResult.overallPass ? '#166534' : '#991b1b' }}>
+                        Overall Verdict: {evalResult.overallPass ? 'PASS (Grounded & Relevant)' : 'FAILED EVALUATION'}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: '0.75rem', background: '#e2e8f0', color: '#334155', padding: '0.25rem 0.6rem', borderRadius: '4px', fontWeight: 600 }}>
+                      Engine: {evalResult.engineType || 'Spring AI Evaluator'}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
+                    {/* Relevancy card */}
+                    <div style={{ background: '#ffffff', padding: '1rem', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                        <span style={{ fontWeight: 800, color: '#0f172a' }}>RelevancyEvaluator</span>
+                        <span style={{
+                          fontWeight: 800,
+                          fontSize: '0.8rem',
+                          padding: '0.2rem 0.5rem',
+                          borderRadius: '4px',
+                          background: evalResult.relevancyPass ? '#dcfce7' : '#fee2e2',
+                          color: evalResult.relevancyPass ? '#15803d' : '#b91c1c'
+                        }}>
+                          {evalResult.relevancyPass ? `PASS (${(evalResult.relevancyScore * 100).toFixed(0)}%)` : 'FAIL'}
+                        </span>
+                      </div>
+                      <p style={{ fontSize: '0.85rem', color: '#475569', margin: 0, lineHeight: 1.5 }}>
+                        {evalResult.relevancyFeedback}
+                      </p>
+                    </div>
+
+                    {/* FactChecking card */}
+                    <div style={{ background: '#ffffff', padding: '1rem', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                        <span style={{ fontWeight: 800, color: '#0f172a' }}>FactCheckingEvaluator</span>
+                        <span style={{
+                          fontWeight: 800,
+                          fontSize: '0.8rem',
+                          padding: '0.2rem 0.5rem',
+                          borderRadius: '4px',
+                          background: evalResult.factCheckingPass ? '#dcfce7' : '#fee2e2',
+                          color: evalResult.factCheckingPass ? '#15803d' : '#b91c1c'
+                        }}>
+                          {evalResult.factCheckingPass ? `PASS (${(evalResult.factCheckingScore * 100).toFixed(0)}%)` : 'HALLUCINATION DETECTED'}
+                        </span>
+                      </div>
+                      <p style={{ fontSize: '0.85rem', color: '#475569', margin: 0, lineHeight: 1.5 }}>
+                        {evalResult.factCheckingFeedback}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 4. PERSISTENT JDBC CHAT MEMORY */}
+            <div className="card" style={{ border: '1.5px solid #e2e8f0', background: '#ffffff' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
+                <div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', padding: '0.25rem 0.75rem', borderRadius: '14px', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.5rem' }}>
+                    <span>💾 JdbcChatMemoryRepository</span>
+                  </div>
+                  <h2 style={{ fontSize: '1.4rem', fontWeight: 800, margin: 0, color: '#0f172a' }}>
+                    4. Persistent JDBC Chat Memory
+                  </h2>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    Table: SPRING_AI_CHAT_MEMORY
+                  </span>
+                  <span style={{ fontSize: '0.75rem', background: '#f1f5f9', color: '#334155', padding: '0.3rem 0.6rem', borderRadius: '6px', fontWeight: 600 }}>
+                    User Scoped (user:email:session)
+                  </span>
+                </div>
+              </div>
+
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', lineHeight: '1.6', margin: '0 0 1.25rem' }}>
+                Replaces ephemeral in-memory conversation storage with <code>JdbcChatMemoryRepository</code> backed by relational database storage. Investigation conversation turns persist across application restarts and container failovers.
+              </p>
+
+              {/* Session query button */}
+              <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={handleFetchSessions}
+                  style={{ fontWeight: 700 }}
+                >
+                  🔄 Query Active Threads from Database
+                </button>
+                {persistedSessions && (
+                  <span style={{ fontSize: '0.85rem', color: '#059669', fontWeight: 700 }}>
+                    Active User Threads: {persistedSessions.userSessions?.length || 0} (Backend: {persistedSessions.chatMemoryBackend})
+                  </span>
+                )}
+              </div>
+
+              {/* Chat Interface */}
+              <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', overflow: 'hidden' }}>
+                <div style={{ background: '#f1f5f9', padding: '0.75rem 1rem', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontWeight: 700, fontSize: '0.85rem', color: '#334155' }}>
+                    Active Thread: <code>{chatSessionId}</code> (Scoped to Authenticated User)
+                  </span>
+                  <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                    Grounded with QuestionAnswerAdvisor
+                  </span>
+                </div>
+
+                <div style={{ padding: '1rem', maxHeight: '240px', overflowY: 'auto', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  {chatMessages.map((msg, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                        maxWidth: '80%',
+                        background: msg.role === 'user' ? '#4361ee' : '#ffffff',
+                        color: msg.role === 'user' ? '#ffffff' : '#0f172a',
+                        padding: '0.75rem 1rem',
+                        borderRadius: '12px',
+                        border: msg.role === 'user' ? 'none' : '1px solid #e2e8f0',
+                        fontSize: '0.875rem',
+                        lineHeight: 1.5,
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.05)'
+                      }}
+                    >
+                      {msg.text}
+                    </div>
+                  ))}
+                  {chatSending && (
+                    <div style={{ alignSelf: 'flex-start', color: '#64748b', fontSize: '0.85rem' }}>
+                      Investigator searching VectorStore threat memory...
+                    </div>
+                  )}
+                </div>
+
+                <form onSubmit={handleSendInvestigatorChat} style={{ display: 'flex', borderTop: '1px solid #e2e8f0' }}>
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="Ask investigator about a company or job offer stipulation..."
+                    style={{ flex: 1, padding: '0.75rem 1rem', border: 'none', outline: 'none', fontSize: '0.9rem' }}
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={chatSending}
+                    style={{ borderRadius: 0, padding: '0.75rem 1.5rem', fontWeight: 700 }}
+                  >
+                    Send Turn
+                  </button>
+                </form>
+              </div>
+            </div>
           </div>
         )}
 

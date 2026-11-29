@@ -46,9 +46,8 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
     private final ScamPatternGenerator scamPatternGenerator;
     private final ScamSimilarityEngine similarityEngine;
     private final ScamCampaignRepository scamCampaignRepository;
-	private PdfService pdfService;
-    
-    
+    private final PdfService pdfService;
+    private final org.springframework.ai.vectorstore.VectorStore vectorStore;
 
     public JobAnalysisServiceImpl(
             JobAnalysisRepository jobAnalysisRepository,
@@ -57,7 +56,8 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
             ScamPatternGenerator scamPatternGenerator,
             ScamSimilarityEngine similarityEngine,
             ScamCampaignRepository scamCampaignRepository,
-            PdfService pdfService) {
+            PdfService pdfService,
+            org.springframework.beans.factory.ObjectProvider<org.springframework.ai.vectorstore.VectorStore> vectorStoreProvider) {
 
         this.jobAnalysisRepository = jobAnalysisRepository;
         this.userRepository = userRepository;
@@ -66,6 +66,7 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
         this.similarityEngine = similarityEngine;
         this.scamCampaignRepository = scamCampaignRepository;
         this.pdfService = pdfService;
+        this.vectorStore = vectorStoreProvider.getIfAvailable();
     }
 
     @Override
@@ -242,6 +243,31 @@ public AnalyzeJobResponse analyzeJob(AnalyzeJobRequest request) {
             }
         }
     }
+
+    // Semantic Vector Similarity Lookup via VectorStore (Catches Paraphrased Scams)
+    if (vectorStore != null) {
+        try {
+            List<org.springframework.ai.document.Document> semanticMatches = vectorStore.similaritySearch(
+                    org.springframework.ai.vectorstore.SearchRequest.builder()
+                            .query(request.getJobDescription())
+                            .topK(3)
+                            .build()
+            );
+
+            for (org.springframework.ai.document.Document doc : semanticMatches) {
+                String comp = (String) doc.getMetadata().get("companyName");
+                String level = (String) doc.getMetadata().get("riskLevel");
+
+                if (comp != null && "HIGH".equalsIgnoreCase(level) && !similarCompanies.contains(comp)) {
+                    similarCompanies.add(comp);
+                    matchedScams++;
+                    highestSimilarity = Math.max(highestSimilarity, 85.0);
+                }
+            }
+        } catch (Exception e) {
+            // Non-blocking semantic lookup fallback
+        }
+    }
     ScamCampaign campaign = null;
 
     if (highestSimilarity >= 80) {
@@ -303,7 +329,24 @@ public AnalyzeJobResponse analyzeJob(AnalyzeJobRequest request) {
     analysis.setScamPattern(scamPattern);
     analysis.setCampaign(campaign);
 
-jobAnalysisRepository.save(analysis);
+    jobAnalysisRepository.save(analysis);
+
+    // Index newly analyzed job posting into VectorStore for future semantic RAG matching
+    if (vectorStore != null && analysis.getJobDescription() != null) {
+        try {
+            java.util.Map<String, Object> metadata = new java.util.HashMap<>();
+            metadata.put("analysisId", analysis.getAnalysisId() != null ? analysis.getAnalysisId() : 0L);
+            metadata.put("companyName", analysis.getCompanyName() != null ? analysis.getCompanyName() : "Unknown");
+            metadata.put("jobTitle", analysis.getJobTitle() != null ? analysis.getJobTitle() : "Position");
+            metadata.put("riskScore", analysis.getRiskScore());
+            metadata.put("riskLevel", analysis.getRiskLevel());
+            metadata.put("campaignCode", campaign != null ? campaign.getCampaignCode() : "NONE");
+
+            vectorStore.add(List.of(new org.springframework.ai.document.Document(analysis.getJobDescription(), metadata)));
+        } catch (Exception e) {
+            // Non-blocking VectorStore indexing
+        }
+    }
     
 
     return new AnalyzeJobResponse(

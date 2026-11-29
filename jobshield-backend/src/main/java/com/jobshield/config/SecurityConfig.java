@@ -57,6 +57,17 @@ public class SecurityConfig {
                     "/webjars/**"
                 ).permitAll()
 
+                // Model Context Protocol (MCP) Server endpoints (WebMVC SSE)
+                .requestMatchers(
+                    "/sse",
+                    "/mcp/**"
+                ).permitAll()
+
+                // Public AI features: RAG Vector Search, LLM Evaluation, and Chat Memory
+                .requestMatchers(
+                    "/api/ai/**"
+                ).permitAll()
+
                 // Public authentication endpoints
                 .requestMatchers("/api/auth/**").permitAll()
 
