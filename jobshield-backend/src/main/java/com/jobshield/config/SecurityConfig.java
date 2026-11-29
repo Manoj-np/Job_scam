@@ -45,27 +45,19 @@ public class SecurityConfig {
                 // Permit preflight OPTIONS requests across all endpoints
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 
-                // Public root, health check, system telemetry metrics, and Swagger/OpenAPI docs
+                // Public root, health check, system telemetry metrics, Spring AI copilot/test, and Swagger/OpenAPI docs
                 .requestMatchers(
                     "/",
                     "/api/health",
                     "/api/system/**",
+                    "/api/ai/**",
+                    "/sse",
+                    "/mcp/**",
                     "/swagger-ui/**",
                     "/swagger-ui.html",
                     "/v3/api-docs/**",
                     "/swagger-resources/**",
                     "/webjars/**"
-                ).permitAll()
-
-                // Model Context Protocol (MCP) Server endpoints (WebMVC SSE)
-                .requestMatchers(
-                    "/sse",
-                    "/mcp/**"
-                ).permitAll()
-
-                // Public AI features: RAG Vector Search, LLM Evaluation, and Chat Memory
-                .requestMatchers(
-                    "/api/ai/**"
                 ).permitAll()
 
                 // Public authentication endpoints

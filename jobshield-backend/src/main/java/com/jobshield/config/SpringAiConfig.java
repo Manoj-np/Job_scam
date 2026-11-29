@@ -1,136 +1,118 @@
 package com.jobshield.config;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
-import org.springframework.ai.chat.evaluation.FactCheckingEvaluator;
-import org.springframework.ai.chat.evaluation.RelevancyEvaluator;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.memory.ChatMemoryRepository;
 import org.springframework.ai.chat.memory.InMemoryChatMemoryRepository;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
-import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.google.genai.embedding.GoogleGenAiEmbeddingConnectionDetails;
-import org.springframework.ai.google.genai.text.GoogleGenAiTextEmbeddingModel;
-import org.springframework.ai.google.genai.text.GoogleGenAiTextEmbeddingOptions;
+import org.springframework.ai.embedding.EmbeddingRequest;
+import org.springframework.ai.embedding.EmbeddingResponse;
+import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
+import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Primary;
 
-import com.jobshield.ai.mcp.JobShieldMcpTools;
-import com.jobshield.ai.rag.LocalScamInvestigatorChatModel;
-import com.jobshield.ai.rag.LocalSemanticEmbeddingModel;
+import com.jobshield.ai.JobScamTools;
+import com.jobshield.ai.JobShieldMcpTools;
+import com.jobshield.ai.LocalSemanticEmbeddingModel;
 
-/**
- * Spring AI Core Configuration:
- * 1. Semantic RAG & VectorStore (SimpleVectorStore with Google GenAI / LocalSemanticEmbeddingModel fallback).
- * 2. Grounded QuestionAnswerAdvisor for scam investigator reasoning.
- * 3. Persistent JDBC Chat Memory (scoped per-user/thread).
- * 4. Model Context Protocol (MCP) tool provider for external assistants.
- * 5. Relevancy & Fact-Checking LLM evaluators.
- */
 @Configuration
 public class SpringAiConfig {
 
-    private static final Logger log = LoggerFactory.getLogger(SpringAiConfig.class);
+    @Value("${gemini.api.key:}")
+    private String geminiApiKey;
 
     @Bean
-    public GoogleGenAiEmbeddingConnectionDetails googleGenAiEmbeddingConnectionDetails(
-            @Value("${gemini.api.key:${GCP_API_KEY:}}") String apiKey) {
-
-        String effectiveKey = (apiKey != null && !apiKey.isBlank() && !apiKey.startsWith("${")) ? apiKey : "demo-api-key";
-        return GoogleGenAiEmbeddingConnectionDetails.builder()
-                .apiKey(effectiveKey)
-                .projectId("jobshield-project")
+    @ConditionalOnMissingBean(ChatMemory.class)
+    public ChatMemory chatMemory(ObjectProvider<ChatMemoryRepository> repositoryProvider) {
+        ChatMemoryRepository repository = repositoryProvider.getIfAvailable(InMemoryChatMemoryRepository::new);
+        return MessageWindowChatMemory.builder()
+                .chatMemoryRepository(repository)
+                .maxMessages(20)
                 .build();
     }
 
     @Bean
-    @Primary
-    public EmbeddingModel embeddingModel(
-            @Value("${gemini.api.key:${GCP_API_KEY:}}") String apiKey,
-            LocalSemanticEmbeddingModel localSemanticModel) {
-
-        if (apiKey != null && !apiKey.isBlank() && !apiKey.startsWith("${") && !apiKey.equalsIgnoreCase("test_api_key")) {
-            try {
-                GoogleGenAiEmbeddingConnectionDetails connectionDetails = GoogleGenAiEmbeddingConnectionDetails.builder()
-                        .apiKey(apiKey)
-                        .build();
-
-                GoogleGenAiTextEmbeddingOptions options = GoogleGenAiTextEmbeddingOptions.builder()
-                        .build();
-
-                log.info("Initialized Google GenAI EmbeddingModel with remote connection.");
-                return new GoogleGenAiTextEmbeddingModel(connectionDetails, options);
-            } catch (Throwable t) {
-                log.warn("Failed to initialize GoogleGenAiTextEmbeddingModel, using LocalSemanticEmbeddingModel fallback: {}", t.getMessage());
-            }
-        }
-
-        log.info("Using resilient LocalSemanticEmbeddingModel for deterministic offline vector embeddings.");
-        return localSemanticModel;
-    }
-
-    @Bean
-    @Primary
-    public VectorStore vectorStore(EmbeddingModel embeddingModel) {
-        return SimpleVectorStore.builder(embeddingModel).build();
+    @ConditionalOnMissingBean(VectorStore.class)
+    public VectorStore vectorStore(ObjectProvider<EmbeddingModel> embeddingModelProvider) {
+        EmbeddingModel remoteModel = embeddingModelProvider.getIfAvailable();
+        EmbeddingModel effectiveModel = wrapWithFallback(remoteModel);
+        return SimpleVectorStore.builder(effectiveModel).build();
     }
 
     @Bean
     public QuestionAnswerAdvisor questionAnswerAdvisor(VectorStore vectorStore) {
-        return QuestionAnswerAdvisor.builder(vectorStore).build();
-    }
-
-    @Bean
-    public ChatMemory chatMemory(ObjectProvider<ChatMemoryRepository> repositoryProvider) {
-        ChatMemoryRepository repository = repositoryProvider.getIfAvailable(InMemoryChatMemoryRepository::new);
-        log.info("Wiring ChatMemory with ChatMemoryRepository implementation: {}", repository.getClass().getSimpleName());
-
-        return MessageWindowChatMemory.builder()
-                .chatMemoryRepository(repository)
-                .maxMessages(40)
+        return QuestionAnswerAdvisor.builder(vectorStore)
+                .searchRequest(SearchRequest.builder()
+                        .topK(3)
+                        .similarityThreshold(0.45)
+                        .build())
                 .build();
     }
 
     @Bean
-    public ChatClient.Builder chatClientBuilder(
-            ObjectProvider<ChatModel> chatModelProvider,
-            LocalScamInvestigatorChatModel localChatModel) {
-
-        ChatModel model = chatModelProvider.getIfAvailable(() -> localChatModel);
-        return ChatClient.builder(model);
-    }
-
-    @Bean
-    public ChatClient chatClient(ChatClient.Builder builder) {
-        return builder.build();
-    }
-
-    @Bean
-    public MethodToolCallbackProvider jobShieldMethodToolCallbackProvider(JobShieldMcpTools mcpTools) {
+    public ToolCallbackProvider jobShieldMcpToolProvider(JobScamTools jobScamTools,
+                                                         JobShieldMcpTools mcpTools) {
         return MethodToolCallbackProvider.builder()
-                .toolObjects(mcpTools)
+                .toolObjects(jobScamTools, mcpTools)
                 .build();
     }
 
-    @Bean
-    public RelevancyEvaluator relevancyEvaluator(ChatClient.Builder chatClientBuilder) {
-        return RelevancyEvaluator.builder()
-                .chatClientBuilder(chatClientBuilder)
-                .build();
-    }
+    private EmbeddingModel wrapWithFallback(EmbeddingModel remoteModel) {
+        LocalSemanticEmbeddingModel localFallback = new LocalSemanticEmbeddingModel();
+        boolean hasLiveKey = geminiApiKey != null
+                && !geminiApiKey.isBlank()
+                && !"not-configured".equalsIgnoreCase(geminiApiKey)
+                && !"test_api_key".equalsIgnoreCase(geminiApiKey);
 
-    @Bean
-    public FactCheckingEvaluator factCheckingEvaluator(ChatClient.Builder chatClientBuilder) {
-        return FactCheckingEvaluator.builder(chatClientBuilder)
-                .build();
+        if (!hasLiveKey || remoteModel == null) {
+            return localFallback;
+        }
+
+        return new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                try {
+                    return remoteModel.call(request);
+                } catch (Exception ex) {
+                    return localFallback.call(request);
+                }
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                try {
+                    return remoteModel.embed(document);
+                } catch (Exception ex) {
+                    return localFallback.embed(document);
+                }
+            }
+
+            @Override
+            public float[] embed(String text) {
+                try {
+                    return remoteModel.embed(text);
+                } catch (Exception ex) {
+                    return localFallback.embed(text);
+                }
+            }
+
+            @Override
+            public int dimensions() {
+                try {
+                    return remoteModel.dimensions();
+                } catch (Exception ex) {
+                    return localFallback.dimensions();
+                }
+            }
+        };
     }
 }

@@ -575,159 +575,180 @@ export const jobApi = {
   },
 };
 
-/**
- * Spring AI 2.0.0 API Service
- * RAG Vector Search, Persistent Chat Memory, MCP Server, and Automated LLM Evaluators
- */
+// ==========================================
+// Spring AI Scam Defense Copilot API
+// ==========================================
+
 export const aiApi = {
   /**
-   * Semantic Vector Search over indexed scam campaigns
-   * GET /api/ai/rag/search?query=...&topK=4
+   * Ask the Spring AI Copilot (ChatClient + @Tool calling + structured output)
+   * POST /api/ai/copilot with offline heuristic fallback
    */
-  semanticSearch: async (query, topK = 4) => {
+  askCopilot: async ({ message, companyName = '' }) => {
+    try {
+      return await apiFetch('/api/ai/copilot', {
+        method: 'POST',
+        body: JSON.stringify({ message, companyName }),
+        timeout: 8000,
+      });
+    } catch (err) {
+      console.warn('Backend Spring AI Copilot offline/timed out, using offline copilot fallback:', err.message);
+      const lower = (message || '').toLowerCase();
+      const redFlags = [];
+      const matchedPatterns = [];
+      let score = 15;
+
+      if (lower.includes('fee') || lower.includes('deposit') || lower.includes('check') || lower.includes('wire') || lower.includes('usdt') || lower.includes('equipment')) {
+        score += 50;
+        matchedPatterns.push('FEE');
+        redFlags.push('Requests upfront payment, security deposit, crypto transfer, or check-cashing for equipment.');
+      }
+      if (lower.includes('telegram') || lower.includes('whatsapp') || lower.includes('@gmail.com')) {
+        score += 25;
+        if (lower.includes('telegram')) matchedPatterns.push('TELEGRAM');
+        if (lower.includes('whatsapp')) matchedPatterns.push('WHATSAPP');
+        redFlags.push('Moves recruitment off official corporate domains onto Telegram/WhatsApp or free webmail.');
+      }
+      if (lower.includes('urgent') || lower.includes('immediate') || lower.includes('no interview')) {
+        score += 15;
+        if (lower.includes('urgent')) matchedPatterns.push('URGENT');
+        if (lower.includes('immediate')) matchedPatterns.push('IMMEDIATE');
+        redFlags.push('Applies urgency pressure or promises immediate hiring without verification.');
+      }
+
+      score = Math.min(score, 100);
+      const riskLevel = score >= 65 ? 'HIGH' : (score >= 35 ? 'MEDIUM' : 'LOW');
+
+      return {
+        verdict: riskLevel === 'HIGH'
+          ? 'High probability of employment fraud. Do not send money, deposit checks, or share personal banking/ID documents.'
+          : riskLevel === 'MEDIUM'
+            ? 'Suspicious recruitment signals detected. Verify the recruiter via official corporate channels.'
+            : 'No major scam markers detected, though standard corporate verification is still recommended.',
+        riskLevel,
+        confidenceScore: score,
+        redFlags,
+        verificationSteps: [
+          'Verify the sender email domain matches the company official website.',
+          'Cross-check the job requisition ID directly on the employer official careers page.',
+          'Never accept mailed checks for equipment purchases or pay refundable onboarding fees.',
+        ],
+        safeReplyDraft: riskLevel === 'HIGH'
+          ? 'Thank you for reaching out. Per my personal security policy, I only apply and interview through verified corporate portals and @company.com email addresses, and I cannot process upfront payments or check deposits.'
+          : 'Thank you for the details. Could you please share the official job requisition link on your company careers portal and confirm from a corporate email address?',
+        matchedPatterns,
+        engineUsed: 'Browser Offline Copilot Fallback (Start Spring Boot for Spring AI 2.0 ChatClient)',
+      };
+    }
+  },
+
+  /**
+   * Multi-turn Scam Investigator chat powered by Spring AI MessageChatMemoryAdvisor + PiiRedactionAdvisor
+   * POST /api/ai/investigate
+   */
+  investigate: async ({ sessionId, message }) => {
+    try {
+      return await apiFetch('/api/ai/investigate', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, message }),
+        timeout: 8000,
+      });
+    } catch (err) {
+      console.warn('Backend Spring AI Investigator offline, using browser fallback:', err.message);
+      const raw = message || '';
+      const piiRedacted = /\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){10,16}\b/.test(raw);
+      const lower = raw.toLowerCase();
+      let reply = piiRedacted
+        ? '[Security Guardrail] Sensitive SSN/account digits were detected and masked. '
+        : '';
+
+      if (lower.includes('fee') || lower.includes('check') || lower.includes('usdt') || lower.includes('wire')) {
+        reply += 'High-risk advance-fee or fake-check scheme detected. Do not send money or deposit checks.';
+      } else if (lower.includes('telegram') || lower.includes('whatsapp') || lower.includes('@gmail.com')) {
+        reply += 'Off-platform messaging (Telegram/WhatsApp) or personal email is a common fraud indicator. Request official corporate portal verification.';
+      } else {
+        reply += 'Message logged. Share any payment requests, email domains, or interview links for deeper analysis.';
+      }
+
+      return {
+        sessionId: sessionId || `inv-${Date.now()}`,
+        reply,
+        turnCount: 1,
+        piiRedacted,
+        engineUsed: 'Browser Offline Investigator Fallback (Start Spring Boot for MessageWindowChatMemory)',
+      };
+    }
+  },
+
+  resetInvestigation: async (sessionId) => {
+    try {
+      await apiFetch(`/api/ai/investigate/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+        timeout: 4000,
+      });
+    } catch (err) {
+      console.warn('Reset investigation backend call skipped:', err.message);
+    }
+  },
+
+  /**
+   * Semantic VectorStore RAG search over historical scam postings
+   * GET /api/ai/rag/search
+   */
+  semanticSearch: async (query, topK = 3) => {
     try {
       return await apiFetch(`/api/ai/rag/search?query=${encodeURIComponent(query)}&topK=${topK}`, {
         method: 'GET',
-        timeout: 4000,
-      });
-    } catch (err) {
-      console.warn('Backend semantic search unavailable, using rich local fallback:', err);
-      const mockCampaigns = [
-        {
-          companyName: 'Apex Global Staffing Corp',
-          jobTitle: 'Remote Data Entry Clerk',
-          riskScore: 88,
-          riskLevel: 'HIGH',
-          campaignCode: 'CAMP-2026-CHECK-ADVANCE',
-          text: 'Urgent hiring! $55/hr. Deposit $200 equipment cashier check and wire surplus funds to authorized vendor on Telegram @HRApexRecruiter.'
-        },
-        {
-          companyName: 'FastTrack Global Media Ltd',
-          jobTitle: 'Social Media Rating Agent',
-          riskScore: 92,
-          riskLevel: 'HIGH',
-          campaignCode: 'CAMP-2026-TASK-PONZI',
-          text: 'Earn $250-$600 daily rating e-commerce products. Connect on WhatsApp and deposit 100 USDT to activate VIP commission level.'
-        },
-        {
-          companyName: 'Shadow Security Logistics',
-          jobTitle: 'Virtual Logistics Dispatcher',
-          riskScore: 95,
-          riskLevel: 'HIGH',
-          campaignCode: 'CAMP-2026-OVERPAYMENT',
-          text: 'Work from home dispatch assistant. Receive check for home office supplies, deposit into personal bank, forward funds via Zelle.'
-        },
-        {
-          companyName: 'Google Cloud Platform',
-          jobTitle: 'Senior Java Backend Engineer',
-          riskScore: 5,
-          riskLevel: 'LOW',
-          campaignCode: 'NONE',
-          text: 'Enterprise cloud engineering position. Requires 5+ years Java/Spring Boot experience. Standard interview loop via Google Meet. No fees.'
-        }
-      ];
-
-      const q = (query || '').toLowerCase();
-      const filtered = mockCampaigns.filter(c => {
-        const full = (c.companyName + ' ' + c.jobTitle + ' ' + c.text + ' ' + c.campaignCode).toLowerCase();
-        return full.includes(q) || q.split(/\s+/).some(token => token.length > 3 && full.includes(token));
-      });
-
-      return {
-        query,
-        totalMatches: filtered.length > 0 ? filtered.length : 1,
-        vectorStoreType: 'SimpleVectorStore (Cosine Similarity RAG)',
-        results: filtered.length > 0 ? filtered : [mockCampaigns[0]]
-      };
-    }
-  },
-
-  /**
-   * Automated LLM Evaluation
-   * POST /api/ai/evaluate
-   */
-  evaluateExplanation: async (payload) => {
-    try {
-      return await apiFetch('/api/ai/evaluate', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        timeout: 4000,
-      });
-    } catch (err) {
-      console.warn('Backend LLM evaluator unavailable, using offline grounding engine:', err);
-      const r = payload.aiResponse || '';
-      const ctx = (payload.contextDocuments || []).join(' ');
-
-      const isOffTopic = r.toLowerCase().includes('weather') || r.toLowerCase().includes('sunny') ||
-        (!r.toLowerCase().includes('scam') && !r.toLowerCase().includes('risk') && !r.toLowerCase().includes('fraud') && !r.toLowerCase().includes('fee') && !r.toLowerCase().includes('legit'));
-
-      const hasHallucination = r.toLowerCase().includes('bitcoin') && !ctx.toLowerCase().includes('bitcoin');
-
-      const relPass = !isOffTopic;
-      const factPass = !hasHallucination;
-
-      return {
-        overallPass: relPass && factPass,
-        relevancyPass: relPass,
-        relevancyScore: relPass ? 1.0 : 0.0,
-        relevancyFeedback: relPass
-          ? 'AI explanation directly addresses the inquiry regarding job authenticity and risk stipulations.'
-          : 'Relevancy Warning: Explanation is off-topic and omits risk analysis.',
-        factCheckingPass: factPass,
-        factCheckingScore: factPass ? 1.0 : 0.2,
-        factCheckingFeedback: factPass
-          ? '100% Grounded: All cited fraud stipulations, amounts, and contact channels are verified in reference context.'
-          : 'Hallucination Detected: Statement cites ungrounded payment methods (Bitcoin / $5000) absent from context documents.',
-        engineType: 'Spring AI RelevancyEvaluator & FactCheckingEvaluator (Grounding Fallback)',
-        details: {
-          analyzedContextDocumentsCount: payload.contextDocuments?.length || 1,
-          unsubstantiatedClaimsCount: hasHallucination ? 2 : 0,
-          detectedHallucinations: hasHallucination ? ['Unsubstantiated fee/compensation amount cited: $5000', 'Hallucinated payment method: bitcoin'] : []
-        }
-      };
-    }
-  },
-
-  /**
-   * Persistent JDBC Chat Memory - Thread Sessions
-   * GET /api/ai/investigate/sessions
-   */
-  getInvestigateSessions: async () => {
-    try {
-      return await apiFetch('/api/ai/investigate/sessions', {
-        method: 'GET',
-        timeout: 3000,
-      });
-    } catch (err) {
-      return {
-        userEmail: 'demo@jobshield.com',
-        userSessions: ['default-session', 'apex-staffing-inquiry', 'crypto-task-analysis'],
-        allActiveThreads: ['user:demo@jobshield.com:default-session', 'user:tester@jobshield.com:equipment-scam'],
-        chatMemoryBackend: 'JdbcChatMemoryRepository (Persistent MySQL/H2)'
-      };
-    }
-  },
-
-  /**
-   * Grounded Investigation Chat
-   * POST /api/ai/investigate/chat
-   */
-  investigateChat: async (payload) => {
-    try {
-      return await apiFetch('/api/ai/investigate/chat', {
-        method: 'POST',
-        body: JSON.stringify(payload),
         timeout: 6000,
       });
     } catch (err) {
+      console.warn('Backend VectorStore RAG search offline, using demo matches:', err.message);
+      return [
+        {
+          id: 'demo-101',
+          similarityPercent: 86.4,
+          metadata: { companyName: 'Apex Global Staffing', riskLevel: 'HIGH', riskScore: 88, campaignCode: 'CAMP-2026-ADVANCE-FEE' },
+          content: 'Company: Apex Global Staffing | Role: Remote Data Entry Clerk | Fake equipment check deposit and Telegram interview redirect.',
+        },
+        {
+          id: 'demo-102',
+          similarityPercent: 79.2,
+          metadata: { companyName: 'FastTrack Global Media Ltd', riskLevel: 'HIGH', riskScore: 92 },
+          content: 'Company: FastTrack Global Media Ltd | Role: Social Media Rating Agent | Demands USDT security deposit on WhatsApp.',
+        },
+      ];
+    }
+  },
+
+  /**
+   * Automated LLM-as-a-Judge Evaluation (RelevancyEvaluator + FactCheckingEvaluator)
+   * POST /api/ai/evaluate
+   */
+  evaluateExplanation: async ({ jobDescription, aiExplanation }) => {
+    try {
+      return await apiFetch('/api/ai/evaluate', {
+        method: 'POST',
+        body: JSON.stringify({ jobDescription, aiExplanation }),
+        timeout: 8000,
+      });
+    } catch (err) {
+      console.warn('Backend evaluator offline, using local grounding check:', err.message);
+      const src = (jobDescription || '').toLowerCase();
+      const exp = (aiExplanation || '').toLowerCase();
+      const markers = ['telegram', 'whatsapp', 'usdt', 'crypto', 'bitcoin', 'registration fee', 'check', 'gmail'];
+      const ungrounded = markers.filter((m) => exp.includes(m) && !src.includes(m));
+      const relevant = exp.includes('scam') || exp.includes('risk') || exp.includes('fee') || exp.includes('legitimate');
+      const factCheckPassed = ungrounded.length === 0;
       return {
-        sessionId: payload.sessionId || 'default-session',
-        userEmail: 'demo@jobshield.com',
-        query: payload.message,
-        reply: `JobShield RAG Grounding Report: Identified matching scam pattern in threat intelligence database. ` +
-          `Never pay upfront registration fees, deposit equipment checks, or communicate solely via Telegram recruiters.`,
-        scopedSessionId: `user:demo@jobshield.com:${payload.sessionId || 'default-session'}`
+        relevancyPassed: relevant,
+        factCheckPassed,
+        overallPassed: relevant && factCheckPassed,
+        relevancyFeedback: relevant ? 'Addresses job fraud assessment.' : 'Off-topic explanation.',
+        factCheckFeedback: factCheckPassed
+          ? 'All cited indicators are grounded in the job text.'
+          : `Potential hallucination: explanation mentions [${ungrounded.join(', ')}] not present in source text.`,
+        engineUsed: 'Browser Grounding Evaluator Fallback',
       };
     }
-  }
+  },
 };

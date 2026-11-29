@@ -90,8 +90,8 @@ By combining modern **Spring Boot 4 / Java 17** microservices, high-performance 
 - **Database**: [MySQL 8.0](https://www.mysql.com/) with HikariCP Connection Pooling
 
 ### AI & Integration
-- **LLM Engine**: [Google Gemini 2.5 Flash / Gemini 3.6 Flash](https://ai.google.dev/)
-- **HTTP Client**: Spring Boot `RestClient`
+- **AI Framework**: [Spring AI 2.0.0](https://spring.io/projects/spring-ai) (`ChatClient`, `.entity()` Structured Output, `@Tool` Function Calling, `SimpleVectorStore` + `QuestionAnswerAdvisor` RAG, `JdbcChatMemoryRepository` Persistent Memory, Custom `PiiRedactionAdvisor`, `RelevancyEvaluator` / `FactCheckingEvaluator`, and `spring-ai-starter-mcp-server-webmvc` MCP Server)
+- **LLM & Embeddings**: [Google Gemini 2.5 Flash](https://ai.google.dev/) & Google GenAI Embeddings (with deterministic offline heuristic & local semantic embedding fallbacks)
 
 ---
 
@@ -136,15 +136,15 @@ CREATE DATABASE IF NOT EXISTS jobshield_db;
    spring.datasource.password=YOUR_MYSQL_PASSWORD
    gemini.api.key=YOUR_GEMINI_API_KEY
    ```
-3. Run the Spring Boot application:
+3. Run the Spring Boot application (pass `PORT=8081` locally to match the Vite proxy):
    ```bash
    # On Windows PowerShell
-   .\mvnw.cmd spring-boot:run
+   $env:PORT="8081"; .\mvnw.cmd spring-boot:run
 
    # On Linux / macOS
-   ./mvnw spring-boot:run
+   PORT=8081 ./mvnw spring-boot:run
    ```
-   *Backend starts on `http://localhost:8081`.*
+   *Backend starts on `http://localhost:8081` (or `http://localhost:8080` if `PORT` is unset).*
 
 ---
 
@@ -172,7 +172,7 @@ CREATE DATABASE IF NOT EXISTS jobshield_db;
 
 | Variable | Description | Example / Default |
 | :--- | :--- | :--- |
-| `SERVER_PORT` | Backend HTTP Port | `8081` |
+| `PORT` | Backend HTTP Port | `8080` (set `8081` for local Vite proxy) |
 | `DB_URL` | MySQL JDBC Connection URL | `jdbc:mysql://localhost:3306/jobshield_db` |
 | `DB_USERNAME` | Database username | `root` |
 | `DB_PASSWORD` | Database password | `YOUR_PASSWORD` |
@@ -196,18 +196,32 @@ CREATE DATABASE IF NOT EXISTS jobshield_db;
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/auth/register` | Register a new user account | ❌ No |
 | `POST` | `/api/auth/login` | Login and obtain JWT token | ❌ No |
+| `GET` | `/api/auth/me` | Retrieve current authenticated user profile | ✅ Yes |
 
-### Job Analysis (`/api/jobs`)
+### Job Analysis & Campaigns (`/api/jobs`)
 | Method | Endpoint | Description | Auth Required |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/jobs/analyze` | Submit job text for scam evaluation | ✅ Yes (`USER`) |
-| `GET` | `/api/jobs/history` | Retrieve user's previous scan history | ✅ Yes (`USER`) |
-| `GET` | `/api/jobs/{id}` | Get specific analysis details | ✅ Yes (`USER`) |
+| `POST` | `/api/jobs/analyze` | Submit job text for scam evaluation | ❌ No (links user if JWT sent) |
+| `POST` | `/api/jobs/analyze-pdf` | Upload PDF offer letter for text extraction & scam scan | ✅ Yes (`USER`) |
+| `GET` | `/api/jobs/history` | Retrieve user's previous scan history (supports pagination) | ✅ Yes (`USER`) |
+| `GET` | `/api/jobs/{analysisId}` | Get specific analysis details | ✅ Yes (`USER`) |
+| `GET` | `/api/jobs/{analysisId}/export-pdf` | Export PDF security audit report | ✅ Yes (`USER`) |
+| `GET` | `/api/jobs/dashboard` | Retrieve user scan summary metrics | ✅ Yes (`USER`) |
+| `GET` | `/api/jobs/campaigns` | List active grouped scam campaigns | ✅ Yes (`USER`) |
 
-### Campaign Intelligence (`/api/campaigns`)
+### Health, AI Copilot & System Telemetry
 | Method | Endpoint | Description | Auth Required |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/campaigns` | List active scam patterns & campaigns | ✅ Yes (`USER`/`ADMIN`) |
+| `POST` | `/api/ai/copilot` | Spring AI Copilot (`ChatClient` + `@Tool` fraud check & safe reply draft) | ❌ No |
+| `POST` | `/api/ai/investigate` | Multi-turn Scam Investigator (`JdbcChatMemoryRepository` + `QuestionAnswerAdvisor` + `PiiRedactionAdvisor`) | ❌ No |
+| `GET` | `/api/ai/investigate/sessions` | List persistent investigation session IDs for current user | ❌ No |
+| `DELETE` | `/api/ai/investigate/{sessionId}` | Clear conversation memory for an investigation session | ❌ No |
+| `GET` | `/api/ai/rag/search` | Semantic VectorStore similarity search over historical scam campaigns | ❌ No |
+| `POST` | `/api/ai/evaluate` | Evaluate AI output grounding (`RelevancyEvaluator` + `FactCheckingEvaluator`) | ❌ No |
+| `GET` | `/sse` | Spring AI MCP Server SSE endpoint (`jobshield-mcp-server`) | ❌ No |
+| `GET` | `/api/ai/test` | Quick Spring AI scam evaluation smoke test | ❌ No |
+| `GET` | `/api/health` | Health check status | ❌ No |
+| `GET` | `/api/system/metrics` | JVM and platform fraud telemetry | ❌ No |
 
 ---
 

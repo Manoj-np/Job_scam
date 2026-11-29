@@ -115,7 +115,7 @@ public class JobAnalysis {
     private Long analysisId;
 
     @ManyToOne
-    @JoinColumn(name = "user_id", nullable = false)
+    @JoinColumn(name = "user_id", nullable = true)
     private User user;
 
     @Column(name = "company_name", nullable = false, length = 100)

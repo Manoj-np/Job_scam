@@ -1,22 +1,19 @@
 package com.jobshield.jobs.service.impl;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import com.jobshield.campaign.dto.CampaignSummaryResponse;
-import com.jobshield.campaign.entity.ScamCampaign;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.stream.Collectors;
-import com.jobshield.jobs.util.ScamPatternGenerator.ScamPatternGenerator;
-import com.jobshield.jobs.util.ScamSimilarityEngine.ScamSimilarityEngine;
-
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.jobshield.ai.GeminiService;
 import com.jobshield.ai.dto.AiAnalysisResult;
@@ -34,7 +31,8 @@ import com.jobshield.jobs.dto.JobHistoryResponse;
 import com.jobshield.jobs.entity.JobAnalysis;
 import com.jobshield.jobs.repository.JobAnalysisRepository;
 import com.jobshield.jobs.service.JobAnalysisService;
-import org.springframework.web.multipart.MultipartFile;
+import com.jobshield.jobs.util.ScamPatternGenerator.ScamPatternGenerator;
+import com.jobshield.jobs.util.ScamSimilarityEngine.ScamSimilarityEngine;
 import com.jobshield.pdf.PdfService;
 
 @Service
@@ -46,8 +44,9 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
     private final ScamPatternGenerator scamPatternGenerator;
     private final ScamSimilarityEngine similarityEngine;
     private final ScamCampaignRepository scamCampaignRepository;
-    private final PdfService pdfService;
-    private final org.springframework.ai.vectorstore.VectorStore vectorStore;
+	private PdfService pdfService;
+    
+    
 
     public JobAnalysisServiceImpl(
             JobAnalysisRepository jobAnalysisRepository,
@@ -56,8 +55,7 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
             ScamPatternGenerator scamPatternGenerator,
             ScamSimilarityEngine similarityEngine,
             ScamCampaignRepository scamCampaignRepository,
-            PdfService pdfService,
-            org.springframework.beans.factory.ObjectProvider<org.springframework.ai.vectorstore.VectorStore> vectorStoreProvider) {
+            PdfService pdfService) {
 
         this.jobAnalysisRepository = jobAnalysisRepository;
         this.userRepository = userRepository;
@@ -66,24 +64,31 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
         this.similarityEngine = similarityEngine;
         this.scamCampaignRepository = scamCampaignRepository;
         this.pdfService = pdfService;
-        this.vectorStore = vectorStoreProvider.getIfAvailable();
+    }
+
+    private Optional<User> resolveCurrentUserOptional() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null
+                || !authentication.isAuthenticated()
+                || authentication instanceof AnonymousAuthenticationToken) {
+            return Optional.empty();
+        }
+        String email = authentication.getName();
+        if (email == null || "anonymousUser".equalsIgnoreCase(email)) {
+            return Optional.empty();
+        }
+        return userRepository.findByEmail(email);
+    }
+
+    private User getCurrentAuthenticatedUser() {
+        return resolveCurrentUserOptional()
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
     }
 
     @Override
     public List<JobHistoryResponse> getHistory() {
-
-        Authentication authentication =
-                SecurityContextHolder.getContext().getAuthentication();
-
-        String email = authentication.getName();
-
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException("User not found"));
-
-        List<JobAnalysis> analyses =
-                jobAnalysisRepository.findByUser(user);
-        
+        User user = getCurrentAuthenticatedUser();
+        List<JobAnalysis> analyses = jobAnalysisRepository.findByUser(user);
 
         return analyses.stream()
                 .map(job -> new JobHistoryResponse(
@@ -99,18 +104,8 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
 
     @Override
     public Page<JobHistoryResponse> getHistory(Pageable pageable) {
-
-        Authentication authentication =
-                SecurityContextHolder.getContext().getAuthentication();
-
-        String email = authentication.getName();
-
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException("User not found"));
-
-        Page<JobAnalysis> analyses =
-                jobAnalysisRepository.findByUser(user, pageable);
+        User user = getCurrentAuthenticatedUser();
+        Page<JobAnalysis> analyses = jobAnalysisRepository.findByUser(user, pageable);
 
         return analyses.map(job -> new JobHistoryResponse(
                 job.getAnalysisId(),
@@ -124,15 +119,7 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
 
     @Override
     public JobDetailsResponse getAnalysisById(Long analysisId) {
-
-        Authentication authentication =
-                SecurityContextHolder.getContext().getAuthentication();
-
-        String email = authentication.getName();
-
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException("User not found"));
+        User user = getCurrentAuthenticatedUser();
 
         JobAnalysis analysis = jobAnalysisRepository
                 .findByAnalysisIdAndUser(analysisId, user)
@@ -154,210 +141,114 @@ public class JobAnalysisServiceImpl implements JobAnalysisService {
 
     @Override
     public JobAnalysis getAnalysisEntity(Long analysisId) {
-        Authentication authentication =
-                SecurityContextHolder.getContext().getAuthentication();
-
-        String email = authentication.getName();
-
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException("User not found"));
+        User user = getCurrentAuthenticatedUser();
 
         return jobAnalysisRepository
                 .findByAnalysisIdAndUser(analysisId, user)
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Analysis not found"));
     }
+
     @Override
     public DashboardResponse getDashboard() {
-
-        Authentication authentication =
-                SecurityContextHolder.getContext().getAuthentication();
-
-        String email = authentication.getName();
-
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException("User not found"));
+        User user = getCurrentAuthenticatedUser();
 
         long total = jobAnalysisRepository.countByUser(user);
+        long high = jobAnalysisRepository.countByUserAndRiskLevel(user, "HIGH");
+        long medium = jobAnalysisRepository.countByUserAndRiskLevel(user, "MEDIUM");
+        long low = jobAnalysisRepository.countByUserAndRiskLevel(user, "LOW");
 
-        long high = jobAnalysisRepository
-                .countByUserAndRiskLevel(user, "HIGH");
-
-        long medium = jobAnalysisRepository
-                .countByUserAndRiskLevel(user, "MEDIUM");
-
-        long low = jobAnalysisRepository
-                .countByUserAndRiskLevel(user, "LOW");
-
-        return new DashboardResponse(
-                total,
-                high,
-                medium,
-                low
-        );
-    }
-@Override
-public AnalyzeJobResponse analyzeJob(AnalyzeJobRequest request) {
-
-    AiAnalysisResult aiResult =
-            geminiService.analyzeJob(request.getJobDescription());
-
-    int riskScore = aiResult.getRiskScore();
-    String riskLevel = aiResult.getRiskLevel();
-    String reason = aiResult.getReason();
-    String scamPattern =
-            scamPatternGenerator.generate(request.getJobDescription());
-    List<JobAnalysis> previousAnalyses =
-            jobAnalysisRepository.findAll();
-
-    int matchedScams = 0;
-
-    double highestSimilarity = 0;
-    
-
-    List<String> similarCompanies = new ArrayList<>();
-    
-    for (JobAnalysis analysis : previousAnalyses) {
-
-        if (analysis.getScamPattern() == null) {
-            continue;
-        }
-
-        double score = similarityEngine.calculateSimilarity(
-                scamPattern,
-                analysis.getScamPattern()
-        );
-
-        if (score >= 60) {
-
-            matchedScams++;
-
-            if (!similarCompanies.contains(analysis.getCompanyName())) {
-                similarCompanies.add(analysis.getCompanyName());
-            }
-
-            if (score > highestSimilarity) {
-                highestSimilarity = score;
-            }
-        }
+        return new DashboardResponse(total, high, medium, low);
     }
 
-    // Semantic Vector Similarity Lookup via VectorStore (Catches Paraphrased Scams)
-    if (vectorStore != null) {
-        try {
-            List<org.springframework.ai.document.Document> semanticMatches = vectorStore.similaritySearch(
-                    org.springframework.ai.vectorstore.SearchRequest.builder()
-                            .query(request.getJobDescription())
-                            .topK(3)
-                            .build()
-            );
+    @Override
+    public AnalyzeJobResponse analyzeJob(AnalyzeJobRequest request) {
+        AiAnalysisResult aiResult = geminiService.analyzeJob(request.getJobDescription());
 
-            for (org.springframework.ai.document.Document doc : semanticMatches) {
-                String comp = (String) doc.getMetadata().get("companyName");
-                String level = (String) doc.getMetadata().get("riskLevel");
+        int riskScore = aiResult.getRiskScore();
+        String riskLevel = aiResult.getRiskLevel();
+        String reason = aiResult.getReason();
+        String scamPattern = scamPatternGenerator.generate(request.getJobDescription());
 
-                if (comp != null && "HIGH".equalsIgnoreCase(level) && !similarCompanies.contains(comp)) {
-                    similarCompanies.add(comp);
+        int matchedScams = 0;
+        double highestSimilarity = 0;
+        List<String> similarCompanies = new ArrayList<>();
+        ScamCampaign campaign = null;
+
+        if (!scamPattern.isBlank()) {
+            List<JobAnalysis> previousAnalyses = jobAnalysisRepository.findAll();
+            for (JobAnalysis previous : previousAnalyses) {
+                if (previous.getScamPattern() == null || previous.getScamPattern().isBlank()) {
+                    continue;
+                }
+
+                double score = similarityEngine.calculateSimilarity(scamPattern, previous.getScamPattern());
+                if (score >= 60) {
                     matchedScams++;
-                    highestSimilarity = Math.max(highestSimilarity, 85.0);
+                    if (!similarCompanies.contains(previous.getCompanyName())) {
+                        similarCompanies.add(previous.getCompanyName());
+                    }
+                    if (score > highestSimilarity) {
+                        highestSimilarity = score;
+                    }
+                    if (score >= 80 && campaign == null && previous.getCampaign() != null) {
+                        campaign = previous.getCampaign();
+                    }
                 }
             }
-        } catch (Exception e) {
-            // Non-blocking semantic lookup fallback
         }
-    }
-    ScamCampaign campaign = null;
 
-    if (highestSimilarity >= 80) {
-
-        // Find an existing matching analysis
-        for (JobAnalysis previous : previousAnalyses) {
-
-            if (previous.getScamPattern() == null) {
-                continue;
+        // Semantic RAG similarity lookup via Spring AI VectorStore (catches paraphrased scams)
+        List<org.springframework.ai.document.Document> semanticMatches =
+                similarityEngine.findSemanticMatches(request.getJobDescription(), 3, 0.72);
+        for (org.springframework.ai.document.Document doc : semanticMatches) {
+            double semanticScore = similarityEngine.calculateSemanticScorePercent(doc);
+            String company = String.valueOf(doc.getMetadata().getOrDefault("companyName", ""));
+            if (!company.isBlank() && !similarCompanies.contains(company)) {
+                similarCompanies.add(company);
+                matchedScams++;
             }
-
-            double score = similarityEngine.calculateSimilarity(
-                    scamPattern,
-                    previous.getScamPattern());
-
-            if (score >= 80 && previous.getCampaign() != null) {
-
-                campaign = previous.getCampaign();
-                break;
+            if (semanticScore > highestSimilarity) {
+                highestSimilarity = Math.round(semanticScore * 10.0) / 10.0;
             }
         }
-    }
-    if (campaign == null) {
 
-        campaign = new ScamCampaign();
+        boolean isFlaggedForCampaign = !scamPattern.isBlank()
+                || "HIGH".equalsIgnoreCase(riskLevel)
+                || "MEDIUM".equalsIgnoreCase(riskLevel);
 
-        campaign.setCampaignCode(
-                "CMP-" + System.currentTimeMillis());
-
-        campaign.setCreatedAt(LocalDateTime.now());
-
-        scamCampaignRepository.save(campaign);
-    }
-    
-    
-    Authentication authentication =
-            SecurityContextHolder.getContext().getAuthentication();
-
-    String email = authentication.getName();
-
-    User user = userRepository.findByEmail(email)
-            .orElseThrow(() ->
-                    new ResourceNotFoundException("User not found"));
-
-    JobAnalysis analysis = new JobAnalysis();
-
-    analysis.setCompanyName(request.getCompanyName());
-    analysis.setJobTitle(request.getJobTitle());
-    analysis.setSalary(request.getSalary());
-    analysis.setJobDescription(request.getJobDescription());
-    analysis.setScamPattern(scamPattern);
-
-    analysis.setRiskScore(riskScore);
-    analysis.setRiskLevel(riskLevel);
-    analysis.setAiReason(reason);
-
-    analysis.setCreatedAt(LocalDateTime.now());
-    analysis.setUser(user);
-    analysis.setScamPattern(scamPattern);
-    analysis.setCampaign(campaign);
-
-    jobAnalysisRepository.save(analysis);
-
-    // Index newly analyzed job posting into VectorStore for future semantic RAG matching
-    if (vectorStore != null && analysis.getJobDescription() != null) {
-        try {
-            java.util.Map<String, Object> metadata = new java.util.HashMap<>();
-            metadata.put("analysisId", analysis.getAnalysisId() != null ? analysis.getAnalysisId() : 0L);
-            metadata.put("companyName", analysis.getCompanyName() != null ? analysis.getCompanyName() : "Unknown");
-            metadata.put("jobTitle", analysis.getJobTitle() != null ? analysis.getJobTitle() : "Position");
-            metadata.put("riskScore", analysis.getRiskScore());
-            metadata.put("riskLevel", analysis.getRiskLevel());
-            metadata.put("campaignCode", campaign != null ? campaign.getCampaignCode() : "NONE");
-
-            vectorStore.add(List.of(new org.springframework.ai.document.Document(analysis.getJobDescription(), metadata)));
-        } catch (Exception e) {
-            // Non-blocking VectorStore indexing
+        if (isFlaggedForCampaign && campaign == null) {
+            campaign = new ScamCampaign();
+            campaign.setCampaignCode("CMP-" + System.currentTimeMillis());
+            campaign.setCreatedAt(LocalDateTime.now());
+            scamCampaignRepository.save(campaign);
         }
-    }
-    
 
-    return new AnalyzeJobResponse(
-            riskScore,
-            riskLevel,
-            reason,
-            matchedScams,
-            highestSimilarity,
-            similarCompanies
-    );
-}
+        JobAnalysis analysis = new JobAnalysis();
+        analysis.setCompanyName(request.getCompanyName());
+        analysis.setJobTitle(request.getJobTitle());
+        analysis.setSalary(request.getSalary());
+        analysis.setJobDescription(request.getJobDescription());
+        analysis.setScamPattern(scamPattern);
+        analysis.setRiskScore(riskScore);
+        analysis.setRiskLevel(riskLevel);
+        analysis.setAiReason(reason);
+        analysis.setCreatedAt(LocalDateTime.now());
+        analysis.setUser(resolveCurrentUserOptional().orElse(null));
+        analysis.setCampaign(campaign);
+
+        JobAnalysis savedAnalysis = jobAnalysisRepository.save(analysis);
+        similarityEngine.indexJobAnalysis(savedAnalysis);
+
+        return new AnalyzeJobResponse(
+                riskScore,
+                riskLevel,
+                reason,
+                matchedScams,
+                highestSimilarity,
+                similarCompanies
+        );
+    }
 @Override
 public List<CampaignSummaryResponse> getCampaignSummary() {
 

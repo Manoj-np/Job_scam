@@ -8,96 +8,58 @@ This document describes the high-level architecture, module decomposition, netwo
 
 ```mermaid
 graph TD
-    Client["User Web Browser / IDE Assistant"]
+    Client["User Web Browser"]
 
     subgraph Frontend["Frontend Tier (Vite / React 19)"]
         UI["React SPA (Port 5173)"]
-        DemoPage["Interviewer Demo Hub (/demo)"]
         Proxy["Vite Dev Proxy (/api)"]
+        State["Auth Context & Token Storage"]
     end
 
-    subgraph Backend["Backend Tier (Spring Boot 4 / Java 17)"]
+    subgraph Backend["Backend Tier (Spring Boot 4 / Spring AI 2.0 / Java 17)"]
         Sec["Spring Security & JWT Filter"]
-        JobCtrl["JobController (/api/jobs)"]
-        AiCtrl["AiTestController (/api/ai)"]
-        MCP["JobShield MCP Server (/sse, /mcp/**)"]
-        RAG["Spring AI SimpleVectorStore & EmbeddingModel"]
-        Advisor["QuestionAnswerAdvisor"]
-        Evaluator["Relevancy & FactChecking Evaluator"]
-        ChatMem["JdbcChatMemoryRepository"]
-        AIService["GeminiServiceImpl & Local Fallbacks"]
+        AuthCtrl["AuthController (/api/auth)"]
+        JobCtrl["JobAnalysisController (/api/jobs)"]
+        AiCtrl["AiTestController (/api/ai/*) & MCP Server (/sse)"]
+        AIService["Spring AI ChatClient, @Tool, JdbcChatMemoryRepository, QuestionAnswerAdvisor & Evaluators"]
+        PdfSvc["PdfServiceImpl (Apache PDFBox)"]
+        SimSvc["ScamPatternGenerator & Hybrid VectorStore ScamSimilarityEngine"]
+        UserSvc["UserServiceImpl"]
     end
 
-    subgraph Storage["Data Tier (MySQL 8.0 / H2)"]
-        DB[("MySQL Database: jobshield_db")]
+    subgraph Storage["Data Tier (MySQL 8.0)"]
+        DB[("MySQL Database: jobshield_db (Port 3306)")]
         UsersTbl[("users Table")]
         JobTbl[("job_analysis Table")]
         CampTbl[("scam_campaign Table")]
-        MemoryTbl[("SPRING_AI_CHAT_MEMORY Table")]
     end
 
-    subgraph External["External AI Provider & Clients"]
-        Gemini["Google Gemini GenAI API"]
-        Claude["Claude Desktop / Cursor IDE (MCP Client)"]
+    subgraph External["External AI Provider"]
+        Gemini["Google Gemini Generative Language API"]
     end
 
     Client -->|HTTP / React Router| UI
-    Claude -->|SSE Transport /sse| MCP
     UI -->|API Calls /api/*| Proxy
     Proxy -->|Reverse Proxy :8081| Sec
+    Sec --> AuthCtrl
     Sec --> JobCtrl
     Sec --> AiCtrl
-    Sec --> MCP
 
-    AiCtrl --> RAG
-    AiCtrl --> Evaluator
-    AiCtrl --> ChatMem
+    AuthCtrl --> UserSvc
+    UserSvc --> UsersTbl
+
     JobCtrl --> AIService
-    JobCtrl --> RAG
+    JobCtrl --> PdfSvc
+    JobCtrl --> SimSvc
+    JobCtrl --> JobTbl
+    JobCtrl --> CampTbl
+    AiCtrl --> AIService
 
-    MCP --> JobCtrl
-    MCP --> RAG
-
-    AIService -->|HTTPS| Gemini
-    RAG --> Advisor
-    Advisor --> ChatMem
-
+    AIService -->|HTTPS / x-goog-api-key| Gemini
     UsersTbl --- DB
     JobTbl --- DB
     CampTbl --- DB
-    ChatMem --- MemoryTbl
-    MemoryTbl --- DB
 ```
-
----
-
-## 2. Spring AI 2.0.0 Architecture Additions
-
-### A. Semantic RAG & Vector Search
-- **Embedding Model**: Google GenAI `spring-ai-starter-model-google-genai-embedding` with unit-normalized `LocalSemanticEmbeddingModel` (256-dimension cosine similarity).
-- **Vector Store**: `SimpleVectorStore` indexing historical scam campaigns and analyzed job listings with metadata tags (`companyName`, `riskScore`, `campaignCode`).
-- **Grounding Advisor**: `QuestionAnswerAdvisor` wires vector similarity search directly into `ChatClient` prompts to eliminate ungrounded responses.
-- **REST Endpoint**: `GET /api/ai/rag/search?query=...&topK=4`
-
-### B. Persistent JDBC Chat Memory
-- **Repository**: `spring-ai-starter-model-chat-memory-repository-jdbc` (`JdbcChatMemoryRepository`).
-- **Persistence Target**: `SPRING_AI_CHAT_MEMORY` table in MySQL / H2, automatically created and preserved across restarts.
-- **Thread Scoping**: Conversation sessions are deterministically partitioned by user identity: `user:<email>:<sessionId>` (compressed to fit standard 36-character constraints).
-- **REST Endpoint**: `GET /api/ai/investigate/sessions` & `POST /api/ai/investigate/chat`
-
-### C. Model Context Protocol (MCP) Server
-- **Server Module**: `spring-ai-starter-mcp-server-webmvc` using synchronous WebMVC Server-Sent Events (SSE) transport.
-- **Transports**: `/sse` (SSE connection) and `/mcp/message` (JSON-RPC tool execution).
-- **Tool Catalog** (`JobShieldMcpTools` via `MethodToolCallbackProvider`):
-  1. `scanJobPostingForScam`: Analyzes job posting text for fraud markers and calculates risk score.
-  2. `searchSimilarScamCampaigns`: Vector search over known threat campaigns.
-  3. `extractScamPatternTags`: Extracts structured threat tags from recruitment copy.
-  4. `lookupCompanyFraudHistory`: Cross-references reported complaints and fake recruiter domains.
-
-### D. Automated LLM Evaluation
-- **Evaluators**: Spring AI `RelevancyEvaluator` and `FactCheckingEvaluator` combined with high-precision offline grounding.
-- **Hallucination Detection**: Extracts cited monetary penalties, contact handles (Telegram, WhatsApp), and payment stipulations (Bitcoin, Wire transfer), verifying each claim exists in the reference context document.
-- **REST Endpoint**: `POST /api/ai/evaluate`
 
 ---
 
@@ -157,26 +119,21 @@ graph TD
 
 ### `job_analysis`
 - `analysis_id` (BIGINT, Primary Key, Auto-Increment)
-- `user_id` (BIGINT, Foreign Key)
-- `job_title` (VARCHAR(255))
-- `company_name` (VARCHAR(255))
-- `salary` (VARCHAR(100))
-- `job_description` (TEXT)
+- `user_id` (BIGINT, Foreign Key, Nullable for public scans)
+- `company_name` (VARCHAR(100), NOT NULL)
+- `job_title` (VARCHAR(100), NOT NULL)
+- `salary` (VARCHAR(50), NULL)
+- `job_description` (TEXT, NOT NULL)
 - `risk_score` (INT)
 - `risk_level` (VARCHAR(20))
 - `ai_reason` (TEXT)
 - `scam_pattern` (VARCHAR(255))
-- `campaign_id` (BIGINT, NULL)
+- `campaign_id` (BIGINT, Foreign Key, NULL)
 - `created_at` (DATETIME(6))
 
 ### `scam_campaign`
 - `campaign_id` (BIGINT, Primary Key, Auto-Increment)
-- `campaign_name` (VARCHAR(255))
-- `company_name` (VARCHAR(255))
-- `target_role` (VARCHAR(255))
-- `description` (TEXT)
-- `reported_count` (INT)
-- `status` (VARCHAR(50))
+- `campaign_code` (VARCHAR(50), UNIQUE, NOT NULL)
 - `created_at` (DATETIME(6))
 
 ---

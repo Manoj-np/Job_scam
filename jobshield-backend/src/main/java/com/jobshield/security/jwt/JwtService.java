@@ -1,9 +1,12 @@
 package com.jobshield.security.jwt;
-import java.util.function.Function;
+
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.function.Function;
 
 import javax.crypto.SecretKey;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Service;
 
@@ -11,38 +14,32 @@ import com.jobshield.auth.entity.User;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
-import javax.crypto.SecretKey;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.security.Keys;
-import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.JwtParser;
+
 @Service
 public class JwtService {
 
+    @Value("${jwt.secret:mySuperSecretKeyForJobShieldApplication123456789}")
+    private String secretKey;
 
-    private static final String SECRET_KEY =
-            "mySuperSecretKeyForJobShieldApplication123456789";
+    @Value("${jwt.expiration:86400000}")
+    private long expirationTimeMs;
 
-    private static final long EXPIRATION_TIME =
-            1000 * 60 * 60 * 24; // 24 Hours
+    private SecretKey getSigningKey() {
+        return Keys.hmacShaKeyFor(secretKey.getBytes(StandardCharsets.UTF_8));
+    }
+
     public String generateToken(User user) {
-
-        SecretKey key = Keys.hmacShaKeyFor(SECRET_KEY.getBytes());
-
         return Jwts.builder()
                 .subject(user.getEmail())
                 .issuedAt(new Date())
-                .expiration(new Date(System.currentTimeMillis() + EXPIRATION_TIME))
-                .signWith(key)
+                .expiration(new Date(System.currentTimeMillis() + expirationTimeMs))
+                .signWith(getSigningKey())
                 .compact();
     }
-    
+
     public Claims extractClaims(String token) {
-
-        SecretKey key = Keys.hmacShaKeyFor(SECRET_KEY.getBytes());
-
         return Jwts.parser()
-                .verifyWith(key)
+                .verifyWith(getSigningKey())
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();

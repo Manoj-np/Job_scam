@@ -1,51 +1,59 @@
 package com.jobshield.jobs.util.ScamSimilarityEngine;
 
-import java.util.Arrays;
-import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import com.jobshield.jobs.entity.JobAnalysis;
+
 /**
- * Hybrid Scam Similarity Engine:
- * Combines exact Jaccard token tag similarity with dense semantic cosine vector search
- * using Spring AI's VectorStore and EmbeddingModel.
+ * Hybrid Scam Similarity Engine combining deterministic pattern-tag Jaccard overlap
+ * with Spring AI VectorStore semantic cosine similarity to catch paraphrased scams.
  */
 @Component
 public class ScamSimilarityEngine {
 
-    private static final Logger log = LoggerFactory.getLogger(ScamSimilarityEngine.class);
-
     private final VectorStore vectorStore;
-    private final EmbeddingModel embeddingModel;
 
-    public ScamSimilarityEngine(
-            ObjectProvider<VectorStore> vectorStoreProvider,
-            ObjectProvider<EmbeddingModel> embeddingModelProvider) {
-
-        this.vectorStore = vectorStoreProvider.getIfAvailable();
-        this.embeddingModel = embeddingModelProvider.getIfAvailable();
+    public ScamSimilarityEngine() {
+        this.vectorStore = null;
     }
 
-    /**
-     * Exact heuristic pattern tag overlap using Jaccard index (0.0 to 100.0).
-     */
+    @Autowired
+    public ScamSimilarityEngine(@Autowired(required = false) VectorStore vectorStore) {
+        this.vectorStore = vectorStore;
+    }
+
     public double calculateSimilarity(String p1, String p2) {
-        if (p1 == null || p2 == null) {
+        if (p1 == null || p2 == null || p1.isBlank() || p2.isBlank()) {
             return 0;
         }
 
-        Set<String> first = new HashSet<>(Arrays.asList(p1.split("\\|")));
-        Set<String> second = new HashSet<>(Arrays.asList(p2.split("\\|")));
+        Set<String> first = new HashSet<>();
+        for (String token : p1.split("\\|")) {
+            if (!token.isBlank()) {
+                first.add(token.trim());
+            }
+        }
+
+        Set<String> second = new HashSet<>();
+        for (String token : p2.split("\\|")) {
+            if (!token.isBlank()) {
+                second.add(token.trim());
+            }
+        }
+
+        if (first.isEmpty() || second.isEmpty()) {
+            return 0;
+        }
 
         Set<String> common = new HashSet<>(first);
         common.retainAll(second);
@@ -60,64 +68,64 @@ public class ScamSimilarityEngine {
         return (common.size() * 100.0) / total.size();
     }
 
-    /**
-     * Dense semantic cosine similarity using Spring AI embeddings (0.0 to 100.0).
-     */
-    public double calculateSemanticSimilarity(String text1, String text2) {
-        if (text1 == null || text2 == null || text1.isBlank() || text2.isBlank()) {
-            return 0.0;
+    public void indexJobAnalysis(JobAnalysis analysis) {
+        if (vectorStore == null || analysis == null || analysis.getJobDescription() == null
+                || analysis.getJobDescription().isBlank()) {
+            return;
         }
 
-        if (embeddingModel != null) {
+        String id = analysis.getAnalysisId() != null
+                ? "job-" + analysis.getAnalysisId()
+                : "job-" + Math.abs((analysis.getCompanyName() + ":" + analysis.getJobTitle()).hashCode());
+
+        Map<String, Object> metadata = new HashMap<>();
+        if (analysis.getAnalysisId() != null) {
+            metadata.put("analysisId", String.valueOf(analysis.getAnalysisId()));
+        }
+        metadata.put("companyName", analysis.getCompanyName() != null ? analysis.getCompanyName() : "Unknown");
+        metadata.put("jobTitle", analysis.getJobTitle() != null ? analysis.getJobTitle() : "Unknown");
+        metadata.put("riskScore", analysis.getRiskScore() != null ? analysis.getRiskScore() : 0);
+        metadata.put("riskLevel", analysis.getRiskLevel() != null ? analysis.getRiskLevel() : "UNKNOWN");
+        if (analysis.getCampaign() != null) {
             try {
-                float[] v1 = embeddingModel.embed(text1);
-                float[] v2 = embeddingModel.embed(text2);
-                return cosineSimilarity(v1, v2) * 100.0;
-            } catch (Exception e) {
-                log.warn("Semantic vector similarity computation failed: {}", e.getMessage());
+                String code = analysis.getCampaign().getCampaignCode();
+                if (code != null) {
+                    metadata.put("campaignCode", code);
+                }
+            } catch (RuntimeException ignored) {
+                // Ignore uninitialized lazy proxy when called outside an active JPA session
             }
         }
 
-        // Fallback Jaccard token overlap
-        return calculateSimilarity(text1, text2);
+        String content = String.format(
+                "Company: %s | Role: %s | Risk: %s (%d/100) | Summary: %s | Description: %s",
+                metadata.get("companyName"),
+                metadata.get("jobTitle"),
+                metadata.get("riskLevel"),
+                metadata.get("riskScore"),
+                analysis.getAiReason() != null ? analysis.getAiReason() : "",
+                analysis.getJobDescription()
+        );
+
+        vectorStore.add(List.of(new Document(id, content, metadata)));
     }
 
-    /**
-     * Search semantically similar fraud postings in VectorStore.
-     */
-    public List<Document> searchSemanticMatches(String query, int topK) {
-        if (vectorStore != null && query != null && !query.isBlank()) {
-            try {
-                return vectorStore.similaritySearch(
-                        SearchRequest.builder().query(query).topK(topK).build()
-                );
-            } catch (Exception e) {
-                log.warn("VectorStore similaritySearch error: {}", e.getMessage());
-            }
+    public List<Document> findSemanticMatches(String queryText, int topK, double similarityThreshold) {
+        if (vectorStore == null || queryText == null || queryText.isBlank()) {
+            return List.of();
         }
-        return Collections.emptyList();
+        SearchRequest searchRequest = SearchRequest.builder()
+                .query(queryText)
+                .topK(Math.max(1, topK))
+                .similarityThreshold(similarityThreshold)
+                .build();
+        return vectorStore.similaritySearch(searchRequest);
     }
 
-    private double cosineSimilarity(float[] v1, float[] v2) {
-        if (v1 == null || v2 == null || v1.length != v2.length) {
+    public double calculateSemanticScorePercent(Document doc) {
+        if (doc == null || doc.getScore() == null) {
             return 0.0;
         }
-
-        double dotProduct = 0.0;
-        double normA = 0.0;
-        double normB = 0.0;
-
-        for (int i = 0; i < v1.length; i++) {
-            dotProduct += v1[i] * v2[i];
-            normA += v1[i] * v1[i];
-            normB += v2[i] * v2[i];
-        }
-
-        if (normA <= 0.0 || normB <= 0.0) {
-            return 0.0;
-        }
-
-        double similarity = dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
-        return Math.max(0.0, Math.min(1.0, similarity));
+        return Math.max(0.0, Math.min(100.0, doc.getScore() * 100.0));
     }
 }

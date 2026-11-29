@@ -9,6 +9,9 @@ import org.springframework.stereotype.Component;
 public class ScamPatternGenerator {
 
     public String generate(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
 
         text = text.toLowerCase();
 

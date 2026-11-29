@@ -1,107 +1,80 @@
 package com.jobshield.ai;
 
-import java.util.List;
-import java.util.Map;
+import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.Assertions;
+import java.util.List;
+
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
-import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 
-import com.jobshield.ai.investigator.SpringAiInvestigatorService;
-import com.jobshield.ai.mcp.JobShieldMcpTools;
-import com.jobshield.ai.rag.LocalSemanticEmbeddingModel;
+import com.jobshield.jobs.entity.JobAnalysis;
+import com.jobshield.jobs.util.ScamPatternGenerator.ScamPatternGenerator;
 import com.jobshield.jobs.util.ScamSimilarityEngine.ScamSimilarityEngine;
 
-@SpringBootTest
 class SpringAiRagAndMcpTest {
 
-    @Autowired
-    private VectorStore vectorStore;
-
-    @Autowired
-    private LocalSemanticEmbeddingModel embeddingModel;
-
-    @Autowired
-    private MethodToolCallbackProvider toolCallbackProvider;
-
-    @Autowired
-    private JobShieldMcpTools mcpTools;
-
-    @Autowired
-    private SpringAiInvestigatorService investigatorService;
-
-    @Autowired
-    private ScamSimilarityEngine similarityEngine;
-
     @Test
-    void testSimpleVectorStoreRagIndexingAndSearch() {
-        Document testDoc = new Document(
-                "Urgent hiring! Earn $60/hr. Deposit $200 equipment check and wire funds to vendor via Telegram @fraud_test",
-                Map.of("companyName", "Shadow Logistics", "riskLevel", "HIGH", "riskScore", 95)
-        );
+    @DisplayName("SimpleVectorStore RAG should retrieve semantically similar paraphrased scam postings")
+    void testSemanticRagVectorStoreSearch() {
+        VectorStore vectorStore = SimpleVectorStore.builder(new LocalSemanticEmbeddingModel()).build();
+        ScamSimilarityEngine engine = new ScamSimilarityEngine(vectorStore);
 
-        vectorStore.add(List.of(testDoc));
+        JobAnalysis historicalScam = new JobAnalysis();
+        historicalScam.setAnalysisId(101L);
+        historicalScam.setCompanyName("Apex Global Staffing");
+        historicalScam.setJobTitle("Remote Data Entry Clerk");
+        historicalScam.setRiskScore(90);
+        historicalScam.setRiskLevel("HIGH");
+        historicalScam.setAiReason("Fake equipment check deposit and Telegram interview redirect.");
+        historicalScam.setJobDescription("Interview on Telegram. Deposit company check and wire money for laptop onboarding equipment.");
 
-        List<Document> results = vectorStore.similaritySearch(
-                SearchRequest.builder().query("equipment cashier check wire telegram").topK(3).build()
-        );
+        engine.indexJobAnalysis(historicalScam);
 
-        Assertions.assertFalse(results.isEmpty(), "Vector search should return relevant documents");
-        boolean foundShadow = results.stream().anyMatch(d -> "Shadow Logistics".equals(d.getMetadata().get("companyName")));
-        Assertions.assertTrue(foundShadow, "Search should match the indexed scam listing");
+        List<Document> matches = engine.findSemanticMatches(
+                "Telegram onboarding laptop equipment check deposit wire money", 3, 0.20);
+
+        assertFalse(matches.isEmpty(), "Expected VectorStore RAG to find semantically related scam");
+        assertEquals("Apex Global Staffing", matches.get(0).getMetadata().get("companyName"));
+        assertTrue(engine.calculateSemanticScorePercent(matches.get(0)) > 20.0);
     }
 
     @Test
-    void testLocalSemanticEmbeddingCosineSimilarity() {
-        String scamText1 = "Earn $50/hr work from home. Send refundable laptop fee of $150 via Telegram @recruiter";
-        String scamText2 = "Remote virtual assistant. Deposit check and wire equipment money on Telegram @cashier";
-        String legitText = "Google Cloud Senior Java Developer. Spring Boot microservices, Kubernetes, 401k benefits.";
+    @DisplayName("MCP ToolCallbackProvider should expose JobShield scan and RAG tools")
+    void testMcpToolsExposure() {
+        VectorStore vectorStore = SimpleVectorStore.builder(new LocalSemanticEmbeddingModel()).build();
+        ScamSimilarityEngine engine = new ScamSimilarityEngine(vectorStore);
 
-        double scamVsScam = similarityEngine.calculateSemanticSimilarity(scamText1, scamText2);
-        double scamVsLegit = similarityEngine.calculateSemanticSimilarity(scamText1, legitText);
+        JobAnalysis historical = new JobAnalysis();
+        historical.setAnalysisId(202L);
+        historical.setCompanyName("FastTrack Media");
+        historical.setJobTitle("Social Media Rating Agent");
+        historical.setRiskScore(92);
+        historical.setRiskLevel("HIGH");
+        historical.setJobDescription("Deposit USDT security balance on WhatsApp to unlock VIP review tasks.");
+        engine.indexJobAnalysis(historical);
 
-        Assertions.assertTrue(scamVsScam > scamVsLegit,
-                "Semantic cosine similarity between two scam postings (" + scamVsScam +
-                ") must be higher than scam vs legitimate role (" + scamVsLegit + ")");
-    }
+        GeminiService geminiService = new GeminiServiceImpl((ChatClient) null, "");
+        JobShieldMcpTools mcpTools = new JobShieldMcpTools(geminiService, new ScamPatternGenerator(), engine);
 
-    @Test
-    void testMcpMethodToolCallbackProvider() {
-        ToolCallback[] callbacks = toolCallbackProvider.getToolCallbacks();
-        Assertions.assertNotNull(callbacks);
-        Assertions.assertTrue(callbacks.length >= 4, "Should register at least 4 MCP tools");
+        MethodToolCallbackProvider provider = MethodToolCallbackProvider.builder()
+                .toolObjects(mcpTools)
+                .build();
 
-        List<String> toolNames = java.util.Arrays.stream(callbacks)
-                .map(cb -> cb.getToolDefinition().name())
-                .toList();
+        ToolCallback[] callbacks = provider.getToolCallbacks();
+        assertEquals(2, callbacks.length);
 
-        Assertions.assertTrue(toolNames.contains("scanJobPostingForScam"));
-        Assertions.assertTrue(toolNames.contains("searchSimilarScamCampaigns"));
-        Assertions.assertTrue(toolNames.contains("extractScamPatternTags"));
-        Assertions.assertTrue(toolNames.contains("lookupCompanyFraudHistory"));
+        String scanOutput = mcpTools.scanJobPostingForScam(
+                "FakeCorp", "Assistant", "Send registration fee of $100 and contact on Telegram.");
+        assertTrue(scanOutput.contains("HIGH"));
+        assertTrue(scanOutput.contains("FEE|TELEGRAM"));
 
-        // Direct tool invocation test
-        Map<String, Object> scanResult = mcpTools.scanJobPostingForScam(
-                "Pay $100 registration fee before interview. Contact on WhatsApp.",
-                "Apex Scams",
-                "Data Entry"
-        );
-        Assertions.assertEquals("HIGH", scanResult.get("riskLevel"));
-    }
-
-    @Test
-    void testChatMemoryThreadScopingAndInvestigation() {
-        String reply = investigatorService.investigate("test-session-123", "Is Apex Global Staffing safe?", "tester@jobshield.com");
-        Assertions.assertNotNull(reply);
-        Assertions.assertFalse(reply.isBlank());
-
-        List<String> sessions = investigatorService.getSessionsForUser("tester@jobshield.com");
-        Assertions.assertNotNull(sessions);
+        String ragOutput = mcpTools.searchSimilarScamCampaigns("USDT deposit WhatsApp VIP tasks");
+        assertTrue(ragOutput.contains("FastTrack Media"));
     }
 }
